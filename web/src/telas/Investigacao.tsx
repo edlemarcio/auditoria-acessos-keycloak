@@ -16,6 +16,7 @@ import { ProvedorAnalise } from '../componentes/SessaoAnalise'
 import { Cobertura, Contas, Dashboard, Eventos, VisaoAgregada } from './Analise'
 import { TIPOS_PROCESSO } from './NovaSolicitacao'
 import { ResultadoVerif } from '../componentes/Verificacao'
+import { Guarda } from '../componentes/Guarda'
 
 export type Aba = 'resumo' | 'dashboard' | 'eventos' | 'contas' | 'cobertura' | 'pacotes' | 'comparar' | 'trilha'
 
@@ -100,8 +101,8 @@ function Resumo({ d, recarregar }: { d: Detalhe; recarregar: () => void }) {
       Seu pedido foi recusado em {data(recusa.quando, d.fuso ?? undefined)}{recusa.por ? ` por ${recusa.por}` : ''}{recusa.motivo ? `: ${recusa.motivo}` : '.'}
       {' '}Você pode <Link to="/nova">abrir um novo pedido corrigido</Link>.</Mensagem>}
     {devolucao && <Mensagem tipo="warning" titulo="Devolvido para correção.">{devolucao.por ? `${devolucao.por}: ` : ''}{devolucao.motivo ?? 'veja a linha do tempo.'}</Mensagem>}
-    {d.status === 'expurgada' && <Mensagem tipo="info">Esta investigação foi expurgada em {data(d.atualizado_em)}. Restam os metadados, o hash e a
-      assinatura do manifesto e a verificação de pacotes.</Mensagem>}
+    {d.status === 'expurgada' && <Mensagem tipo="info">Esta investigação foi expurgada em {data(d.guarda?.expurgada_em ?? d.atualizado_em,
+      d.fuso ?? undefined)}. Restam os metadados, o hash e a assinatura do manifesto e a verificação de pacotes.</Mensagem>}
     {d.status === 'preservacao_urgente' && <Mensagem tipo="info" titulo="Coleta lacrada.">Os eventos estão sendo coletados e cifrados, mas nenhuma tela de
       dados abre até a aprovação do pedido completo.{d.preservacao && <> Escalona ao coordenador em {dataHora(d.preservacao.escalona_em, d.fuso ?? undefined)};
       sem decisão, os dados são destruídos em {dataHora(d.preservacao.destroi_em, d.fuso ?? undefined)}{d.preservacao.prorrogada ? ' (prazo já prorrogado)' : ''}.</>}</Mensagem>}
@@ -157,7 +158,9 @@ function Resumo({ d, recarregar }: { d: Detalhe; recarregar: () => void }) {
         </div>
       </section>
     </div>
-    {d.expiracao.length > 0 && (
+    <Guarda d={d} aoMudar={recarregar} />
+    {d.status === 'expurgada' && <Preservados d={d} />}
+    {d.status !== 'expurgada' && d.expiracao.length > 0 && (
       <section className="br-card" aria-labelledby="t-exp">
         <div className="card-header"><h2 id="t-exp">Expiração dos eventos na origem</h2></div>
         <div className="card-content br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Tabela de expiração por realm">
@@ -172,6 +175,31 @@ function Resumo({ d, recarregar }: { d: Detalhe; recarregar: () => void }) {
       </section>
     )}
   </>
+}
+
+/** O que resta de cada pacote entregue depois do expurgo (§5.7): quem tem o pacote nos autos confere com isto. */
+function Preservados({ d }: { d: Detalhe }) {
+  const ps = d.expurgo?.pacotes ?? []
+  return (
+    <section className="br-card" aria-labelledby="t-preservados">
+      <div className="card-header"><h2 id="t-preservados">Pacotes entregues</h2></div>
+      <div className="card-content">
+        {!ps.length ? <Vazio>Nenhum pacote foi gerado antes do expurgo.</Vazio> : <>
+          <p className="secundario">O pacote continua verificável por quem o tem: rode <code>kc-verificar</code> nele e confira o hash do
+            manifesto com o desta tabela.</p>
+          <div className="br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Pacotes entregues antes do expurgo">
+            <table><thead><tr><th scope="col">Pacote</th><th scope="col">Tipo</th><th scope="col">SHA-256 do manifesto</th>
+              <th scope="col">Chave de assinatura</th><th scope="col">Criado</th></tr></thead>
+              <tbody>{ps.map((p) => <tr key={p.pacote}><td className="mono">{p.nome ?? `pacote ${p.pacote}`}</td>
+                <td>{p.sem_mascara ? 'Sem máscara' : 'Mascarado'}</td>
+                <td className="mono hash quebra">{p.manifesto_sha256}</td>
+                <td className="mono">{p.prova.chave?.key_id ?? '—'}</td><td>{dataHora(p.criado_em, d.fuso ?? undefined)}</td></tr>)}</tbody>
+            </table>
+          </div>
+        </>}
+      </div>
+    </section>
+  )
 }
 
 /** Ações da trilha do W1 (linha do tempo vinda da trilha) em texto simples. */
@@ -220,11 +248,13 @@ function Pacotes({ d, recarregar }: { d: Detalhe; recarregar: () => void }) {
                     {p.manifesto_sha256 && <><br /><span className="mono hash" title="SHA-256 do manifesto">manifesto {p.manifesto_sha256.slice(0, 16)}…</span></>}</td>
                   <td>{p.sem_mascara ? <span className="estado tom-vermelho"><Icone nome="fa-eye" /> Sem máscara</span>
                     : <span className="estado tom-azul"><Icone nome="fa-mask" /> Mascarado</span>}</td>
-                  <td>{expirado(p) ? 'Expirado' : { pronto: 'Pronto', gerando: 'Gerando…', falhou: 'Falhou' }[p.status] ?? p.status}</td>
+                  <td>{p.status === 'expurgado' ? 'Expurgado (arquivo apagado)' : expirado(p) ? 'Expirado'
+                    : { pronto: 'Pronto', gerando: 'Gerando…', falhou: 'Falhou' }[p.status] ?? p.status}</td>
                   <td className="celula-verificacao">{p.verificacao ? <ResultadoVerif r={p.verificacao} titulo={`Pacote ${p.nome ?? p.pacote}`} compacto />
                     : p.status === 'pronto' ? <span className="secundario">Pacote de formato 1 (anterior à W5)</span> : '—'}</td>
                   <td>{dataHora(p.criado_em)}</td>
-                  <td>{expirado(p) ? <span>O pacote sem máscara ficou disponível por 24 h e foi apagado. Peça novamente.</span>
+                  <td>{p.status === 'expurgado' ? <span className="secundario">Restam o hash e a assinatura do manifesto</span>
+                    : expirado(p) ? <span>O pacote sem máscara ficou disponível por 24 h e foi apagado. Peça novamente.</span>
                     : l?.link ? <span><a className="br-button small primary" href={l.link} download>Baixar {p.nome ?? `pacote ${p.pacote}`}</a>
                       <span className="secundario"> uso único, vale até {dataHora(l.expira_em)}</span></span>
                     : l?.erro ? <span role="alert">{l.erro}</span>

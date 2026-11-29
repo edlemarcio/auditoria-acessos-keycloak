@@ -1,11 +1,12 @@
 import { useState, type FormEvent } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import * as R from '../api/revelacao'
-import { aprovacoes, decidirPacote, detalhe } from '../api/rotas'
+import { aprovacoes, decidirExpurgo, decidirPacote, detalhe } from '../api/rotas'
 import type { Detalhe } from '../api/tipos'
 import { tomarRetomada } from '../armazenamento'
 import { AcoesInvestigacao } from '../componentes/AcoesInvestigacao'
 import { Area } from '../componentes/Campo'
+import { Guarda } from '../componentes/Guarda'
 import { ErroTela, Esqueleto, Icone, Indicador, Mensagem, textoErro } from '../componentes/Estado'
 import { Titulo, usePagina } from '../componentes/Pagina'
 import { pareceIdentificador } from '../dominio/documentos'
@@ -35,7 +36,9 @@ export function Decisao() {
     <section className="decisao">
       <Titulo><Icone nome={t.icone} /> {t.rotulo} · investigação {inv}</Titulo>
       {carregando && !d ? <Esqueleto linhas={8} rotulo="Carregando o pedido" /> : erro || !d ? <ErroTela erro={erro} investigacao={inv} tentar={recarregar} />
-        : tipo === 'pacote_sem_mascara' ? <DecisaoPacote pedido={pedido} d={d} /> : <DecisaoInvestigacao d={d} recarregar={recarregar} />}
+        : tipo === 'pacote_sem_mascara' ? <DecisaoPacote pedido={pedido} d={d} />
+        : tipo === 'expurgo' || tipo === 'expurgo_antecipado' ? <DecisaoExpurgo pedido={pedido} d={d} recarregar={recarregar} />
+        : <DecisaoInvestigacao d={d} recarregar={recarregar} />}
     </section>
   )
 }
@@ -145,6 +148,61 @@ function DecisaoPacote({ pedido, d }: { pedido: number; d: Detalhe }) {
             <div className="acoes-botoes">
               <button type="submit" className="br-button primary"><Icone nome="fa-check" /> Aprovar pacote sem máscara</button>
               <button type="button" className="br-button secondary perigo" onClick={() => decidir(false)}><Icone nome="fa-ban" /> Recusar</button>
+            </div>
+          </form>
+        )}
+      </div>
+    </section>
+  </>
+}
+
+/** Expurgo programado ou antecipado (§5.7): aprovador sem vínculo; vê datas e estados, nunca os dados. */
+function DecisaoExpurgo({ pedido, d, recarregar }: { pedido: number; d: Detalhe; recarregar: () => void }) {
+  const [motivo, setMotivo] = useState('')
+  const [erro, setErro] = useState<string | null>(null)
+  const [feito, setFeito] = useState<string | null>(null)
+  const [retomada] = useState(() => Boolean(tomarRetomada(location.pathname, (a) => a === `decidir_${pedido}`)))
+  const aguardando = d.guarda?.pedido?.id === pedido
+  async function decidir(aprovar: boolean, e?: FormEvent) {
+    e?.preventDefault()
+    if (motivo.trim().length < 5) return setErro('Escreva o motivo da decisão (pelo menos 5 caracteres).')
+    if (pareceIdentificador(motivo)) return setErro('Não escreva CPF ou título no motivo.')
+    setErro(null)
+    try {
+      await decidirExpurgo(pedido, aprovar, motivo)
+      setFeito(aprovar ? 'Expurgo aprovado. A chave e os dados são destruídos em instantes; ficam os metadados e a prova dos pacotes.'
+        : 'Pedido de expurgo recusado.')
+    } catch (x) { setErro(textoErro(x)) }
+  }
+  return <>
+    <div className="grade-decisao">
+      <section className="br-card" aria-labelledby="t-expinv">
+        <div className="card-header linha-titulo"><h2 id="t-expinv">Investigação</h2><Indicador status={d.status} /></div>
+        <div className="card-content">
+          <dl className="definicoes">
+            <dt>Período</dt><dd>{data(d.de, d.fuso ?? undefined)} a {data(d.ate, d.fuso ?? undefined)}</dd>
+            <dt>Tipo de processo</dt><dd>{TIPOS_PROCESSO.find((x) => x.id === d.tipo_processo)?.rotulo ?? d.tipo_processo ?? '—'}</dd>
+            <dt>Solicitante</dt><dd>{d.solicitante ?? '—'}</dd>
+            <dt>Investigador</dt><dd>{d.investigador ?? '—'}</dd>
+          </dl>
+          <p className="secundario">Você não vê os dados. O expurgo destrói a chave da investigação: eventos, contas, alvo, processo e
+            justificativa deixam de existir. Ficam os metadados, o hash e a assinatura do manifesto de cada pacote entregue e a trilha.</p>
+        </div>
+      </section>
+      <Guarda d={d} aoMudar={recarregar} />
+    </div>
+    <section className="br-card" aria-labelledby="t-decexp">
+      <div className="card-header"><h2 id="t-decexp">Decidir</h2></div>
+      <div className="card-content">
+        {retomada && !feito && <Mensagem tipo="info" papel="status">Identidade confirmada. Escreva o motivo e confirme de novo.</Mensagem>}
+        {feito ? <Mensagem tipo="success" papel="status">{feito} <Link to="/aprovacoes">Voltar à fila</Link></Mensagem>
+          : !aguardando ? <Mensagem tipo="info">Este pedido não está mais aguardando decisão.</Mensagem> : (
+          <form onSubmit={(e) => decidir(true, e)} noValidate className="form-estreito">
+            <Area rotulo="Motivo da decisão" obrigatorio rows={3} value={motivo} onChange={(e) => setMotivo(e.target.value)} erro={erro}
+              ajuda="Fica na trilha. Se houver processo em curso ou ordem judicial, recuse e ponha a investigação em retenção legal." />
+            <div className="acoes-botoes">
+              <button type="submit" className="br-button primary perigo"><Icone nome="fa-trash-alt" /> Aprovar o expurgo</button>
+              <button type="button" className="br-button secondary" onClick={() => decidir(false)}><Icone nome="fa-ban" /> Recusar</button>
             </div>
           </form>
         )}

@@ -170,6 +170,23 @@ def terceiro(cx, inv_id: int, classe: str, chave: str) -> bool:
     return bool(r and r["t"])
 
 
+def _descartado(cx, inv_id: int, classe: str, chave: str) -> bool:
+    """Depois do descarte de terceiros (§5.7) o conteúdo cifrado desses itens não existe mais."""
+    from .expurgo import descartados
+    if not descartados(cx, inv_id):
+        return False
+    if classe == "conta":
+        sql, args = "SELECT 1 FROM conta WHERE investigacao_id=%s AND ps_conta=%s AND cifrado IS NOT NULL", (inv_id, chave)
+    elif classe == "evento":
+        inst, realm, eid = analise.abrir_ref(chave)
+        sql, args = ("SELECT 1 FROM evento WHERE investigacao_id=%s AND instancia_id=%s AND realm=%s AND id=%s AND "
+                     "cifrado IS NOT NULL", (inv_id, inst, realm, eid))
+    else:
+        col = {"ip": "ps_ip", "sessao": "ps_sessao"}[classe]
+        sql, args = f"SELECT 1 FROM evento WHERE investigacao_id=%s AND {col}=%s AND cifrado IS NOT NULL", (inv_id, chave)
+    return cx.execute(sql + " LIMIT 1", args).fetchone() is None
+
+
 def valor(cx, cf, inv_id: int, classe: str, chave: str):
     """O valor real (só em memória, só para a resposta)."""
     from .sigilo import abrir_conta, abrir_evento
@@ -220,6 +237,9 @@ def revelar(ator: Ator, inv_id: int, classe: str, rotulo: str) -> dict:
         rot = rotulo if classe != "evento" else "evento"
         ja = cx.execute("SELECT * FROM revelacao WHERE sessao_id=%s AND classe=%s AND chave=%s",
                         (s["id"], classe, chave)).fetchone()
+        if not ja and _descartado(cx, inv_id, classe, chave):
+            raise Negado("descartado", "Dado de terceiro ou de conta excluída descartado no fim do prazo de "
+                                       "contestação (§5.7): não há mais valor para revelar", 410)
         if not ja:
             terc = terceiro(cx, inv_id, classe, chave)
             pedido = None if s["total"] and not terc else _liberado(cx, s, classe, chave)

@@ -236,6 +236,27 @@ def main(argv: list[str] | None = None):
         p = sp.add_parser(nome); p.add_argument("--id", type=int, required=True)
         p.add_argument("--motivo", required=True)
         p.set_defaults(f=lambda a, n=nome: mostrar(api("POST", f"/api/investigacoes/{a.id}/{n}", {"motivo": a.motivo})))
+    # guarda e expurgo (§5.7): pedidos à API; o expurgo roda no worker de pacotes depois do quatro olhos
+    p = sp.add_parser("gatilho", help="informa o arquivamento ou o trânsito em julgado (prazo de guarda)")
+    p.add_argument("--id", type=int, required=True)
+    p.add_argument("--tipo", choices=("arquivamento", "transito_em_julgado"), required=True)
+    p.add_argument("--data", required=True, help="AAAA-MM-DD")
+    p.set_defaults(f=lambda a: mostrar(api("POST", f"/api/investigacoes/{a.id}/guarda/gatilho",
+                                           {"gatilho": a.tipo, "data": a.data})))
+    p = sp.add_parser("analise-concluida"); p.add_argument("--id", type=int, required=True)
+    p.set_defaults(f=lambda a: mostrar(api("POST", f"/api/investigacoes/{a.id}/guarda/analise-concluida")))
+    p = sp.add_parser("retencao", help="põe ou levanta a retenção legal")
+    p.add_argument("--id", type=int, required=True); g = p.add_mutually_exclusive_group(required=True)
+    g.add_argument("--ativar", action="store_true"); g.add_argument("--levantar", action="store_true")
+    p.add_argument("--motivo", required=True)
+    p.set_defaults(f=lambda a: mostrar(api("POST", f"/api/investigacoes/{a.id}/guarda/retencao",
+                                           {"ativar": a.ativar, "motivo": a.motivo})))
+    p = sp.add_parser("expurgar", help="pede o expurgo antecipado (decidido por aprovador sem vínculo)")
+    p.add_argument("--id", type=int, required=True); p.add_argument("--motivo", required=True)
+    p.set_defaults(f=lambda a: mostrar(api("POST", f"/api/investigacoes/{a.id}/guarda/expurgo-antecipado",
+                                           {"motivo": a.motivo})))
+    sp.add_parser("temporalidade").set_defaults(f=lambda a: mostrar(api("GET", "/api/temporalidade")))
+    sp.add_parser("estatistica").set_defaults(f=lambda a: mostrar(api("GET", "/api/estatistica-institucional")))
     p = sp.add_parser("estimar")
     p.add_argument("--de", required=True); p.add_argument("--ate", required=True)
     p.add_argument("--fuso", default="America/Bahia"); p.add_argument("--instancias")

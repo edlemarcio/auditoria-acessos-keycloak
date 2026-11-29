@@ -96,7 +96,9 @@ def contas(ator: Ator, inv_id: int) -> dict:
                 cf = Cofre(inv_id, "consulta")
                 for c in com_motivo:
                     d = c["decisao"]
-                    d["motivo"] = cf.decifrar("conta_decisao", "motivo_cifrado", d.pop("_id"), bytes(d.pop("_motivo")))
+                    m, did = d.pop("_motivo"), d.pop("_id")
+                    d["motivo"] = (cf.decifrar("conta_decisao", "motivo_cifrado", did, bytes(m)) if m is not None
+                                   else "Dados de terceiro descartados no fim do prazo de contestação (§5.7)")
         return {"contas": cs, "analise": analise.estado(cx, inv_id), "preliminar": i["status"] not in analise.FINAIS}
 
 
@@ -114,6 +116,12 @@ def decidir_conta(ator: Ator, inv_id: int, conta_id: int, incluir: bool, motivo:
             raise Negado("inexistente", "Conta não encontrada nesta investigação", 404)
         if c["incluida"] == incluir:
             raise Negado("estado", f"A conta já está {'incluída' if incluir else 'excluída'}", 409)
+        from .expurgo import descartados
+        quando = descartados(cx, inv_id)
+        if incluir and quando:
+            raise Negado("descartada", f"Os dados de terceiros e de contas excluídas foram descartados em "
+                                       f"{quando:%d/%m/%Y} (§5.7): para ter os eventos desta conta, reexecute a "
+                                       "investigação", 409)
         with chaves.como_usuario(ator.token):
             cf = Cofre(inv_id, "consulta")
             with cx.transaction():

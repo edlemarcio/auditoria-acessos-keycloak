@@ -789,6 +789,20 @@ cd web && npx playwright test wcag22.spec.ts && npm run e2e:aceite    # dublês 
 * assinador por mTLS;
 * regras do chaveiro no modo vault para as finalidades da W2, da W4 e da W5.
 
+## Guarda e expurgo: reserva (0.10.0)
+
+Desenho, regras e o que resta depois do expurgo: [GUARDA_E_EXPURGO.md](GUARDA_E_EXPURGO.md).
+
+* **Migração `0017`.** Cria as tabelas `temporalidade`, `guarda` e `estatistica_institucional`, e as colunas
+  `investigacao.retencao_legal`, `pacote.prova` e `requisicao.conta_id`. Os campos do alvo passam a aceitar nulo.
+* **Laço do worker.** A faxina, a cada minuto, chama `expurgo.vencer`: conclusão automática da análise, descarte de
+  terceiros, aviso e pedido programado. O job `expurgar` roda no worker de pacotes.
+* **Teste ponta a ponta** (cria uma investigação nova com varredura no kc26 e adianta o relógio só para ela):
+
+  ```
+  AUDITOR_DSN=<kc_auditor_app>/auditor_w2b AUDITOR_CHAVE=... python tests/expurgo.py      # 68/68
+  ```
+
 ## Acessos da stack de teste
 
 | O quê | Endereço | Usuário | Senha |
