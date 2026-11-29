@@ -291,7 +291,7 @@ export function ListaOficio() {
           {erro && <Mensagem tipo="danger">{erro}</Mensagem>}
           <button type="button" className="br-button primary" onClick={enviar}>Enviar a lista ao aprovador</button>
         </>}
-        {listas.length > 0 && <div className="br-table"><table>
+        {listas.length > 0 && <div className="br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Listas para ofício"><table>
           <caption>Listas pedidas</caption>
           <thead><tr><th scope="col">Lista</th><th scope="col">IPs</th><th scope="col">Situação</th><th scope="col">Tabela</th></tr></thead>
           <tbody>{listas.map((p) => <tr key={p.pedido}><td>nº {p.pedido}</td><td>{p.quantidade}</td>

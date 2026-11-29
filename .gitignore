@@ -8,6 +8,7 @@ chaves/
 # dados gerados e saídas
 dados/pessoas.json
 saida/
+backups/
 logs/
 __pycache__/
 *.pyc

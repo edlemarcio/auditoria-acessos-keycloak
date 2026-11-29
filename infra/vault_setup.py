@@ -9,6 +9,7 @@ Faz o papel do Operador do Vault na stack local. Grava em chaves/ (fora do git):
   chaves/vault/init.json          chave de abertura e token raiz (produção: auto-unseal e token raiz revogado)
   chaves/vault/chaveiro.token     token do chaveiro: datakey/decrypt da KEK, HMAC do alvo, segredos e histórico
   chaves/vault/assinador.token    token do assinador: só assinatura (usado a partir da W5)
+  chaves/vault/rotacao.token      token do Operador do Vault para girar chaves e re-envolver (W6)
   chaves/servicos/ca.crt          AC dos certificados mTLS (Vault PKI)
   chaves/servicos/<nome>.crt/.key chaveiro (servidor) e os clientes: worker, pacotes, operador, api
 """
@@ -52,6 +53,24 @@ path "transit/decrypt/kc-auditor-segredos"      { capabilities = ["update"] }
     "assinador": """
 path "transit/sign/kc-auditor-assinatura"       { capabilities = ["update"] }
 path "transit/keys/kc-auditor-assinatura"       { capabilities = ["read"] }
+""",
+    # Operador do Vault (W6): gira as chaves e re-envolve os envelopes sem ver o texto em claro (auditor/rotacao.py).
+    # Sem decrypt, sem datakey, sem sign: nunca obtém DEK, segredo nem assinatura.
+    "rotacao": """
+path "transit/keys/kc-auditor-kek"                   { capabilities = ["read"] }
+path "transit/keys/kc-auditor-kek/rotate"            { capabilities = ["update"] }
+path "transit/keys/kc-auditor-kek/config"            { capabilities = ["update"] }
+path "transit/rewrap/kc-auditor-kek"                 { capabilities = ["update"] }
+path "transit/keys/kc-auditor-segredos"              { capabilities = ["read"] }
+path "transit/keys/kc-auditor-segredos/rotate"       { capabilities = ["update"] }
+path "transit/keys/kc-auditor-segredos/config"       { capabilities = ["update"] }
+path "transit/rewrap/kc-auditor-segredos"            { capabilities = ["update"] }
+path "transit/keys/kc-auditor-historico"             { capabilities = ["read"] }
+path "transit/keys/kc-auditor-historico/rotate"      { capabilities = ["update"] }
+path "transit/keys/kc-auditor-historico/config"      { capabilities = ["update"] }
+path "transit/rewrap/kc-auditor-historico"           { capabilities = ["update"] }
+path "transit/keys/kc-auditor-assinatura"            { capabilities = ["read"] }
+path "transit/keys/kc-auditor-assinatura/rotate"     { capabilities = ["update"] }
 """,
 }
 # clientes do chaveiro; o CN é a identidade conferida nas regras (auditor/chaveiro.py)

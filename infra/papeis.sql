@@ -77,6 +77,30 @@ GRANT SELECT (cadeia, seq, hash) ON trilha_auditoria TO kc_assinador;
 GRANT USAGE ON SEQUENCE trilha_auditoria_id_seq TO kc_assinador;
 \endif
 
+\if :{?senha_rotacao}
+-- rotação de chaves (W6): o Operador do Vault troca envelopes pela versão nova da chave (rewrap no Vault), sem ver
+-- texto em claro; não lê eventos nem investigações
+DO $$
+BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'kc_rotacao') THEN
+    CREATE ROLE kc_rotacao LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT;
+  END IF;
+END $$;
+ALTER ROLE kc_rotacao PASSWORD :senha_rotacao;
+REVOKE ALL ON ALL TABLES IN SCHEMA public FROM kc_rotacao;
+GRANT CONNECT ON DATABASE :"DBNAME" TO kc_rotacao;
+GRANT USAGE ON SCHEMA public TO kc_rotacao;
+GRANT SELECT (investigacao_id, classe, envelope, key_id, versao, destruida_em) ON chave_investigacao TO kc_rotacao;
+GRANT UPDATE (envelope, versao) ON chave_investigacao TO kc_rotacao;
+GRANT SELECT (id, nome, segredo_cifrado) ON instancia TO kc_rotacao;
+GRANT UPDATE (segredo_cifrado) ON instancia TO kc_rotacao;
+GRANT SELECT (alvo_hmac, instancia_id, realm, uid_hmac, cifrado) ON historico_identidade TO kc_rotacao;
+GRANT UPDATE (cifrado) ON historico_identidade TO kc_rotacao;
+GRANT INSERT ON trilha_auditoria TO kc_rotacao;
+GRANT SELECT (cadeia, seq, hash) ON trilha_auditoria TO kc_rotacao;
+GRANT USAGE ON SEQUENCE trilha_auditoria_id_seq TO kc_rotacao;
+\endif
+
 \if :{?senha_api}
 DO $$
 BEGIN

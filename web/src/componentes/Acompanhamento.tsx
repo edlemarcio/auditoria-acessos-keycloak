@@ -37,7 +37,7 @@ export function Acompanhamento({ id, fuso, aoMudarStatus }: { id: number; fuso?:
             <Mensagem key={i.nome} tipo="warning">{i.nome} não responde desde {dataHora(i.fora_do_ar_desde, fuso)}; a coleta dessa instância está em
               espera e será retomada sozinha.</Mensagem>
           ))}
-          <div className="br-table">
+          <div className="br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Tarefas por instância">
             <table>
               <caption className="sr-only">Tarefas por instância</caption>
               <thead><tr><th scope="col">Instância</th><th scope="col">Pendentes</th><th scope="col">Executando</th><th scope="col">Concluídas</th>
