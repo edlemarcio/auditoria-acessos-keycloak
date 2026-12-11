@@ -91,6 +91,9 @@ def regex_trie(valores) -> "re.Pattern":
     return re.compile(rx(raiz))
 
 
+CHAVES_SESSAO = ("code_id", "sessionId", "session_id")
+
+
 class Visao:
     """O que aparece na planilha, no dashboard e no pacote. Mascarada: pseudônimos no lugar de conta, IP e sessão,
     identificador do alvo mascarado nos textos e valores pessoais conhecidos trocados pelo pseudônimo."""
@@ -149,6 +152,9 @@ class Visao:
     def sessao(self, ps, valor) -> str:
         return (valor or "—") if self.sem_mascara else self._rotulo("sessao", ps, valor)
 
+    def sessao_valor(self, valor) -> str:
+        return self.sessao(self.cf.ps("sessao", valor), valor)
+
     def texto(self, s):
         if s is None or self.sem_mascara:
             return s
@@ -175,12 +181,14 @@ class Visao:
 
     def json(self, obj):
         """Estruturas (eventos administrativos, sessões): textos tratados; `representation` (a conta inteira
-        serializada) sai do mascarado."""
+        serializada) sai do mascarado. `code_id` (no Keycloak, o id da sessão) e `sessionId` viram o pseudônimo da
+        sessão mesmo quando o valor não foi apresentado antes (detalhe de um evento só)."""
         if self.sem_mascara:
             return obj
         if isinstance(obj, dict):
             return {k: ("[redigido]" if k == "representation" else
-                        self.ip_valor(v) if k == "ipAddress" and isinstance(v, str) else self.json(v))
+                        self.ip_valor(v) if k == "ipAddress" and isinstance(v, str) else
+                        self.sessao_valor(v) if k in CHAVES_SESSAO and isinstance(v, str) and v else self.json(v))
                     for k, v in obj.items()}
         if isinstance(obj, list):
             return [self.json(v) for v in obj]

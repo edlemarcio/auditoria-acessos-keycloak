@@ -322,6 +322,10 @@ def main():
         achados = sorted(v for v in valores if v in tudo)
         checar(not achados, "7 nenhum dado pessoal em claro nas respostas", f"{len(valores)} valores procurados; "
                f"{len(achados)} achados{(': ' + achados[0][:3] + '…') if achados else ''}")
+        for v in achados[:3]:   # onde apareceu (o valor em si não vai para a saída)
+            k = tudo.index(v)
+            print("   em:", tudo[max(0, k - 160):k].replace("\n", " ")[-160:], "<VALOR>",
+                  tudo[k + len(v):k + len(v) + 60].replace("\n", " "))
     finally:
         api.terminate()
         wk.terminate()

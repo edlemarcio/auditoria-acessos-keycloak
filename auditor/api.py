@@ -839,7 +839,68 @@ def r_decidir(pedido: int, d: Decisao, a: Ator = Depends(ator)):
         p = cx.execute("SELECT tipo FROM pedido WHERE id=%s", (pedido,)).fetchone()
     if p and p["tipo"] in revelacao.TIPOS_PEDIDO:
         return revelacao.decidir(a, pedido, d.aprovar, d.motivo)
+    from . import expurgo
+    if p and p["tipo"] in expurgo.TIPOS_PEDIDO:
+        return expurgo.decidir(a, pedido, d.aprovar, d.motivo)
     return casos.decidir_pacote(a, pedido, d.aprovar, d.motivo)
+
+
+# ------------------------------------------------------------------ guarda e expurgo (§5.7)
+class Gatilho(BaseModel):
+    gatilho: str
+    data: str
+
+
+class Retencao(BaseModel):
+    ativar: bool
+    motivo: str
+
+
+class Temporalidade(BaseModel):
+    meses: int
+    fundamento: str
+
+
+@app.post("/api/investigacoes/{inv}/guarda/gatilho")
+def r_gatilho(inv: int, d: Gatilho, a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.informar_gatilho(a, inv, d.gatilho, d.data)
+
+
+@app.post("/api/investigacoes/{inv}/guarda/analise-concluida")
+def r_analise_concluida(inv: int, a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.concluir_analise(a, inv)
+
+
+@app.post("/api/investigacoes/{inv}/guarda/retencao")
+def r_retencao(inv: int, d: Retencao, a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.retencao(a, inv, d.ativar, d.motivo)
+
+
+@app.post("/api/investigacoes/{inv}/guarda/expurgo-antecipado", status_code=202)
+def r_expurgo_antecipado(inv: int, d: Motivo, a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.pedir_antecipado(a, inv, d.motivo)
+
+
+@app.get("/api/temporalidade")
+def r_temporalidade(a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.temporalidade(a)
+
+
+@app.put("/api/temporalidade/{tipo}")
+def r_definir_temporalidade(tipo: str, d: Temporalidade, a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.definir_temporalidade(a, tipo, d.meses, d.fundamento)
+
+
+@app.get("/api/estatistica-institucional")
+def r_estatistica(a: Ator = Depends(ator)):
+    from . import expurgo
+    return expurgo.estatistica(a)
 
 
 @app.get("/api/aprovacoes/{pedido}")

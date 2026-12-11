@@ -50,6 +50,8 @@ def iso(t) -> str | None:
 def status_publico(i: dict) -> str:
     if i.get("lacrada"):
         return "preservacao_urgente"
+    if i.get("retencao_legal") and i["status"] != "expurgada":
+        return "retencao_legal"
     return ESTADOS_PUBLICOS.get(i["status"], i["status"])
 
 
@@ -60,6 +62,7 @@ ACAO_ESTADO = {
     "iniciar_coleta_pedida": "preparando", "iniciar_coleta": "coletando", "pausar_coleta": "pausada",
     "retomar_coleta": "coletando", "cancelar_pedido": "cancelada", "cancelar_investigacao": "cancelada",
     "descartar_rascunho": "descartada", "destruir_dek": "recusada",
+    "ativar_retencao_legal": "retencao_legal", "expurgar": "expurgada",
 }
 
 
@@ -190,6 +193,10 @@ ROTULO_EMAIL = {
     "coleta_concluida": "Uma coleta terminou", "coleta_falhou": "Uma coleta falhou",
     "papel_alterado": "Houve mudança de perfil no auditor", "dek_destruida": "Os dados de uma investigação foram "
     "destruídos", "recertificacao": "Há uma recertificação de perfis aberta",
+    "aviso_expurgo": "Uma investigação será expurgada em 30 dias", "pedido_expurgo": "Há um pedido de expurgo",
+    "decisao_expurgo": "Houve decisão sobre um pedido de expurgo", "expurgada": "Uma investigação foi expurgada",
+    "retencao_legal": "Mudou a retenção legal de uma investigação",
+    "terceiros_descartados": "Dados de terceiros de uma investigação foram descartados",
 }
 
 
@@ -314,6 +321,8 @@ def faxina(cx, agora: datetime | None = None) -> dict:
     """Laço de limpeza do worker (a cada minuto): prazos, escalonamento, recertificações vencidas e vigia de papéis."""
     out = vencer_prazos(cx, agora)
     out["uploads_orfaos"] = faxina_verificacoes(cx)
+    from . import expurgo
+    out["guarda"] = expurgo.vencer(cx, agora)
     from . import kc_gestao
     if kc_gestao.configurado():
         try:

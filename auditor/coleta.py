@@ -97,7 +97,7 @@ class Coletor:
         return True
 
     def _eventos(self, params: list[tuple[str, str]]) -> list[dict]:
-        evs = self.cli.eventos(self.realm, params, self._guardar)
+        evs = self.cli.eventos(self.realm, params, self._guardar, self.conta["id"])
         for e in evs:
             e["id_g"] = sigilo.id_gravado(self.cofre, e["id"])
         return evs

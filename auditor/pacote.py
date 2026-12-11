@@ -445,8 +445,9 @@ def gerar(inv_id: int, saida: Path, operador: str, sem_mascara: bool = False, so
             x = dec.get(c["id"])
             excluidas.append({"conta": vis.conta(c), "conta_id": c["id"], "instancia": uuid[c["instancia_id"]],
                               "realm": c["realm"], "via": c["via"], "eventos": n_ev.get(c["id"], 0),
-                              "motivo": vis.texto(cf.decifrar("conta_decisao", "motivo_cifrado", x["id"],
-                                                              bytes(x["motivo_cifrado"]))) if x else None,
+                              "motivo": (vis.texto(cf.decifrar("conta_decisao", "motivo_cifrado", x["id"],
+                                                               bytes(x["motivo_cifrado"])))
+                                         if x["motivo_cifrado"] is not None else "Dados de terceiro descartados no fim do prazo de contestação (§5.7)") if x else None,
                               "por": x["por"] if x else None,
                               "quando": x["quando"].astimezone(timezone.utc).isoformat() if x else None})
         pequeno("contas_excluidas.json", json.dumps(excluidas, ensure_ascii=False, indent=1).encode())
@@ -571,6 +572,8 @@ def gerar(inv_id: int, saida: Path, operador: str, sem_mascara: bool = False, so
             "custodia": {"raiz_merkle": cust["raiz"], "fatias_seladas": len(cust["fatias"]),
                          "fatias_excluidas": sum(1 for f in cust["fatias"] if not f["incluida"]),
                          "eventos_selados": cust["eventos_selados"], "eventos_sem_selo": cust["eventos_sem_selo"],
+                         **({"eventos_descartados": cust["eventos_descartados"]} if cust.get("eventos_descartados")
+                            else {}),
                          "versoes_divergentes": cust["divergencias"]},
             "cobertura": resultados["cobertura"],
             "trilha": {"entradas": len(tr), "cabeca": {"seq": tr[-1]["seq"], "hash": tr[-1]["hash"]} if tr else None,

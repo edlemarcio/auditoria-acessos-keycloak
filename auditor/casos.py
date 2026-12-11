@@ -118,6 +118,10 @@ class _Ctx:
             self.fs.setdefault(r["investigacao_id"], set()).add(r["funcao"])
         self.pend = {r["investigacao_id"]: r for r in cx.execute(
             "SELECT * FROM pedido WHERE status='aguardando' AND tipo = ANY(%s)", (list(TIPOS_PEDIDO_INV),))}
+        # guarda (§5.7): o aprovador sem vínculo vê os metadados de quem tem expurgo a decidir ou está em retenção
+        self.expurgo = {r["investigacao_id"] for r in cx.execute(
+            "SELECT investigacao_id FROM pedido WHERE status='aguardando' AND tipo IN ('expurgo','expurgo_antecipado')")
+        } if ator.tem("aprovador") else set()
         self._c: dict = {}
 
     def f(self, i) -> set:
@@ -136,7 +140,9 @@ class _Ctx:
         f = self.f(i)
         if i["status"] == "rascunho":
             return "solicitante" in f
-        return bool(f) or self.ator.tem("auditor_interno") or self.pode_decidir(i)
+        return bool(f) or self.ator.tem("auditor_interno") or self.pode_decidir(i) or (
+            self.ator.tem("aprovador") and (i["id"] in self.expurgo or bool(i.get("retencao_legal")))
+            and (not i["sigilosa"] or self.ator.coordenador))   # sigilosa: só a coordenação, sem vínculo
 
     def _q(self, k, sql, args=()):
         if k not in self._c:
@@ -580,6 +586,10 @@ def ver(ator: Ator, inv_id: int) -> dict:
         v["preservacao"] = {"autorizada_em": gestao.iso(p["autorizada_em"]), "escalona_em": gestao.iso(p["escalona_em"]),
                             "destroi_em": gestao.iso(p["destroi_em"]), "prorrogada": bool(p["prorrogada_em"]),
                             "encerrada_em": gestao.iso(p["encerrada_em"]), "desfecho": p["desfecho"]} if p else None
+        from . import expurgo
+        v["guarda"] = expurgo.visao(cx, ator, i)
+        if i["status"] == "expurgada":
+            v["expurgo"] = expurgo.visao_expurgada(cx, i)
     return v
 
 
@@ -749,6 +759,11 @@ def aguardando_decisao(ator: Ator, cx=None) -> list[dict]:
                         (ator.sub,)):
         if _designado_como(cx, r["investigacao_id"], ator.sub, "investigador"):
             continue
+        if r["tipo"] in ("expurgo", "expurgo_antecipado"):   # quatro olhos e sigilo (expurgo._aprovador_que_decide)
+            from .expurgo import _aprovador_que_decide
+            if not _aprovador_que_decide(cx, ator, cx.execute("SELECT id, sigilosa FROM investigacao WHERE id=%s",
+                                                              (r["investigacao_id"],)).fetchone()):
+                continue
         p = presv.get(r["investigacao_id"])
         prazo = p["destroi_em"] if p else gestao.somar_dias_uteis(r["criado_em"], gestao.PEDIDO_PARADO_DU)
         critico = None
@@ -1066,11 +1081,14 @@ def gerar_pacote_job(pacote_id: int):
                      sem_mascara=p["sem_mascara"], soltos=False, nome=nome)
         sha = hashlib.sha256(Path(r["pacote"]).read_bytes()).hexdigest()
         verif = verificar_gerado(Path(r["pacote"]))
+        from .expurgo import prova_do_pacote   # o que fica depois do expurgo (§5.7)
+        prova = prova_do_pacote(Path(r["pacote"]))
         with conectar() as cx:
             cx.execute("UPDATE pacote SET status='pronto', arquivo=%s, sha256=%s, pronto_em=now(), expira_em=%s, "
-                       "nome=%s, manifesto_sha256=%s, eventos=%s, verificacao=%s WHERE id=%s",
+                       "nome=%s, manifesto_sha256=%s, eventos=%s, verificacao=%s, prova=%s WHERE id=%s",
                        (r["pacote"], sha, datetime.now(timezone.utc) + VALIDADE_SEM_MASCARA if p["sem_mascara"]
-                        else None, nome + ".zip", r["manifesto_sha256"], r["eventos"], Jsonb(verif), pacote_id))
+                        else None, nome + ".zip", r["manifesto_sha256"], r["eventos"], Jsonb(verif), Jsonb(prova),
+                        pacote_id))
             if not verif["integro"]:
                 trilha(cx, "pacotes", "pacote_nao_confere", p["investigacao_id"], pacote=pacote_id)
                 from . import siem

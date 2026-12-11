@@ -20,6 +20,16 @@ A etapa W6 (homologação) acrescenta:
 Veja [docs/HOMOLOGACAO_W6.md](docs/HOMOLOGACAO_W6.md) e
 [docs/OPERACAO_CHAVES_E_BACKUP.md](docs/OPERACAO_CHAVES_E_BACKUP.md).
 
+A versão 0.10.0 (semanas de reserva) implementa a guarda e o expurgo (§5.7):
+
+* prazo pela tabela de temporalidade;
+* retenção legal;
+* aviso de 30 dias e quatro olhos;
+* descarte dos dados de terceiros no fim do prazo de contestação;
+* expurgo que preserva a prova dos pacotes entregues.
+
+Veja [docs/GUARDA_E_EXPURGO.md](docs/GUARDA_E_EXPURGO.md).
+
 ## Estrutura
 
 | Pasta | Conteúdo |

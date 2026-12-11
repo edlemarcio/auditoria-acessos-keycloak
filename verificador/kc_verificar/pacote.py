@@ -307,6 +307,9 @@ def _custodia(z, m, r: Relatorio) -> list[dict]:
             r.falha("contagem de eventos excluídos diferente do manifesto")
     if c.get("eventos_sem_selo"):
         r.aviso(f"{c['eventos_sem_selo']} evento(s) sem selo de fatia ficaram fora do pacote")
+    if c.get("eventos_descartados"):
+        r.ok(f"{c['eventos_descartados']} evento(s) de terceiros e de contas excluídas descartados no fim do prazo de "
+             "contestação: o conteúdo não existe mais, mas as folhas e as raízes das fatias continuam na raiz assinada")
     r.resumo.update(raiz_merkle=c["raiz_merkle"], fatias=len(fatias), fatias_excluidas=len(exc))
     return fatias
 

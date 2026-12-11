@@ -148,7 +148,8 @@ class ClienteKC:
             self._cofre = Cofre(self.investigacao_id, self.finalidade)
         return self._cofre
 
-    def get(self, caminho: str, params: list[tuple[str, str]] | dict | None = None, guardar=None):
+    def get(self, caminho: str, params: list[tuple[str, str]] | dict | None = None, guardar=None,
+            conta_id: int | None = None):
         """`guardar` (corpo minimizado, §6.1): "inteiro" guarda a resposta inteira cifrada; uma função guarda só as
         linhas aproveitadas, com a posição na página; None, só o hash e o tamanho."""
         tentativa, renovou = 0, False
@@ -168,7 +169,7 @@ class ClienteKC:
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 erro = e
             ms = (time.monotonic() - t0) * 1000
-            self._registrar(caminho, params, status, ini, ms, corpo, guardar if status == 200 else None)
+            self._registrar(caminho, params, status, ini, ms, corpo, guardar if status == 200 else None, conta_id)
 
             if status == 200:
                 return json.loads(corpo)
@@ -187,7 +188,7 @@ class ClienteKC:
             # 429, 5xx, timeout: espera exponencial com variação aleatória
             time.sleep(min(30.0, 0.5 * 2 ** (tentativa - 1)) * random.uniform(0.5, 1.5))
 
-    def _registrar(self, caminho, params, status, ini, ms, corpo, guardar=None):
+    def _registrar(self, caminho, params, status, ini, ms, corpo, guardar=None, conta_id=None):
         if not self.registrar:
             return
         p = params if isinstance(params, dict) else (
@@ -207,11 +208,12 @@ class ClienteKC:
                     corpo_c, tipo = cf.cifrar("requisicao", "corpo", rid, linhas), "linhas"
             self._log_cx.execute(
                 "INSERT INTO requisicao (id, investigacao_id, instancia_id, metodo, caminho, params, status, inicio, "
-                "ms, sha256, bytes, coletor, cifrado, corpo_cifrado, corpo_tipo) "
-                "VALUES (%s,%s,%s,'GET',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                "ms, sha256, bytes, coletor, cifrado, corpo_cifrado, corpo_tipo, conta_id) "
+                "VALUES (%s,%s,%s,'GET',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
                 (rid, self.investigacao_id, self.inst["id"], redigir.caminho(caminho),
                  Jsonb(p_red) if p_red else None, status, ini, ms,
-                 hashlib.sha256(corpo).hexdigest() if corpo else None, len(corpo), __version__, cif, corpo_c, tipo))
+                 hashlib.sha256(corpo).hexdigest() if corpo else None, len(corpo), __version__, cif, corpo_c, tipo,
+                 conta_id))
 
     def fechar(self):
         self.http.close()
@@ -222,8 +224,8 @@ class ClienteKC:
     def realms(self):
         return self.get("/admin/realms", {"briefRepresentation": "true"})
 
-    def eventos(self, realm: str, params: list[tuple[str, str]], guardar=None):
-        evs = self.get(f"/admin/realms/{realm}/events", params, guardar)
+    def eventos(self, realm: str, params: list[tuple[str, str]], guardar=None, conta_id: int | None = None):
+        evs = self.get(f"/admin/realms/{realm}/events", params, guardar, conta_id)
         # Keycloak <= 21 / RH-SSO 7.x não expõe o id do evento: id sintético pelo conteúdo + nº da ocorrência
         # na resposta (eventos idênticos no mesmo ms são distintos; o modo dia lê o dia numa página só)
         vistos: dict[str, int] = {}

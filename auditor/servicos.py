@@ -162,6 +162,9 @@ def executar_job(cx, j: dict):
         elif j["tipo"] == "verificar":   # verificação de pacote enviado pela web (W5)
             from .casos import verificar_job
             verificar_job(j["parametros"]["verificacao"])
+        elif j["tipo"] == "expurgar":   # expurgo aprovado (§5.7): no worker de pacotes, que tem os arquivos
+            from .expurgo import expurgar
+            expurgar(j["investigacao_id"], j["parametros"].get("pedido"))
         else:
             raise ValueError(f"tipo de job desconhecido: {j['tipo']}")
         cx.execute("UPDATE job SET status='concluido', erro=NULL, atualizado=now() WHERE id=%s", (j["id"],))
@@ -181,7 +184,8 @@ def worker(threads: int = 4, ocioso_s: float | None = None, parar: threading.Eve
     """Worker contínuo: jobs primeiro, depois tarefas de qualquer investigação em coleta (rodízio).
     Com `ocioso_s`, encerra quando passar esse tempo sem trabalho (testes e execuções pontuais).
     papel: todos (modo local) | coleta (jobs preparar/fechar e tarefas) | pacotes (jobs exportar e verificar)."""
-    tipos = {"todos": None, "coleta": ("preparar", "fechar", "recalcular"), "pacotes": ("exportar", "verificar")}[papel]
+    tipos = {"todos": None, "coleta": ("preparar", "fechar", "recalcular"),
+             "pacotes": ("exportar", "verificar", "expurgar")}[papel]
     parar = parar or threading.Event()
     feitas = [0]
     lock = threading.Lock()

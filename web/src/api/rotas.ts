@@ -80,6 +80,16 @@ export function executar(id: number, acao: string, corpo: unknown = {}) {
   return postar(`/api/investigacoes/${id}/${acao.replace(/_/g, '-')}`, corpo, `${acao}:${id}`)
 }
 
+export const informarGatilho = (id: number, gatilho: string, data: string) =>
+  postar<{ expurgo_em: string }>(`/api/investigacoes/${id}/guarda/gatilho`, { gatilho, data }, `informar_gatilho:${id}`)
+export const concluirAnalise = (id: number) => postar(`/api/investigacoes/${id}/guarda/analise-concluida`, {}, `concluir_analise:${id}`)
+export const retencaoLegal = (id: number, ativar: boolean, motivo: string) =>
+  postar(`/api/investigacoes/${id}/guarda/retencao`, { ativar, motivo }, `${ativar ? 'ativar' : 'levantar'}_retencao:${id}`)
+export const pedirExpurgoAntecipado = (id: number, motivo: string) =>
+  postar<{ pedido: number }>(`/api/investigacoes/${id}/guarda/expurgo-antecipado`, { motivo }, `pedir_expurgo_antecipado:${id}`)
+export const decidirExpurgo = (pedido: number, aprovar: boolean, motivo: string) =>
+  postar(`/api/aprovacoes/${pedido}/decidir`, { aprovar, motivo }, `decidir_${pedido}`)
+
 export const aprovacoes = () => api<ItemDecisao[]>('/api/aprovacoes')
 export const decidirPacote = (pedido: number, aprovar: boolean, motivo: string) =>
   postar(`/api/aprovacoes/${pedido}/decidir`, { aprovar, motivo }, `decidir_${pedido}`)

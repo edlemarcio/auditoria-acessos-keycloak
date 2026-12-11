@@ -25,11 +25,18 @@ terceiros (`DEK_t`), aviso de rede compartilhada no ofício, minimização do co
 
 ## 3. Pendências que o RIPD deve registrar
 
-1. **Guarda e expurgo (§5.7) não estão implementados.** O desenho está aprovado na proposta (destruição da DEK,
-   aviso de 30 dias, quatro olhos, retenção legal, o que permanece), mas não há rotina de expurgo nem de destruição da
-   `DEK_t` no fim do prazo de contestação. **Bloqueia a produção**, não a homologação, porque em homologação só há massa
-   de teste. Quando for feito, o expurgo precisa apagar também `comparacao` e os registros de `verificacao` de pacotes
-   da investigação.
+1. **Guarda e expurgo (§5.7): implementados na 0.10.0** (semanas de reserva), conforme `docs/GUARDA_E_EXPURGO.md`:
+   * prazo pela tabela de temporalidade, retenção legal, aviso de 30 dias e quatro olhos;
+   * descarte dos dados de terceiros e das contas excluídas 90 dias depois da conclusão da análise;
+   * o expurgo apaga também `comparacao` e as `verificacao` dos pacotes da investigação;
+   * prova dos pacotes preservada e estatística institucional sem `investigacao_id`, com no mínimo 5 investigações
+     por célula.
+
+   **Diferença a registrar:** os dados de terceiros ainda são cifrados com a DEK principal, não com a `DEK_t`. O
+   descarte apaga o próprio conteúdo cifrado no banco vivo, e nos backups ele some em até 35 dias, o mesmo prazo do
+   expurgo. Cifrar com a `DEK_t` desde a coleta fica como melhoria.
+
+   **Também a confirmar:** o prazo padrão de 60 meses, até a tabela do órgão ser cadastrada.
 2. **AC-Raiz da ICP-Brasil** ainda não estão no verificador: até a contratação da ACT credenciada, o carimbo é de
    homologação e não atesta data perante terceiros (o verificador avisa).
 3. **Canal do assinador** em HTTP com segredo compartilhado na stack local; em produção, mTLS como o chaveiro.
