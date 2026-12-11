@@ -115,6 +115,8 @@ def migrar_chaves(cx) -> dict:
                            (cifrar(_decifrar_v1(bytes(i["segredo_cifrado"])), ctx), i["id"]))
                 feitos["instancias"] += 1
         for inv in cx.execute("SELECT id, tipo, alvo_cifrado, alvo_hmac FROM investigacao FOR UPDATE").fetchall():
+            if bytes(inv["alvo_cifrado"])[:1] == b"\x03" or len(bytes(inv["alvo_cifrado"])) == 0:
+                continue   # já com a DEK da investigação (W0b), ou em abertura
             if versao(inv["alvo_cifrado"], ctx_alvo(inv["alvo_hmac"])) == 2:
                 continue
             dig = _decifrar_v1(bytes(inv["alvo_cifrado"]))
@@ -130,6 +132,87 @@ def migrar_chaves(cx) -> dict:
                        (novo, cifrar(dig, ctx_alvo(novo)), inv["id"]))
             feitos["investigacoes"] += 1
     return feitos
+
+
+# ------------------------------------------------------------------ formato v3: DEK por investigação (W0b)
+# b"\x03" + nonce(12) + cifrado, AES-256-GCM com a DEK da investigação. AAD = investigação | tabela | coluna |
+# chave da linha | classe da DEK (§5.3): trocar uma célula de linha, de coluna ou de investigação faz a decifração
+# falhar.
+V3 = b"\x03"
+FINALIDADE_KEK_LOCAL = b"kc-auditor/kek-local/v1"
+LOCAL_V1 = b"local:v1:"
+
+
+def aad(inv_id: int, tabela: str, coluna: str, linha, classe: str = "principal") -> bytes:
+    return f"kc-auditor/v3|{inv_id}|{tabela}|{coluna}|{linha}|{classe}".encode()
+
+
+def cifrar_dek(dek: bytes, dados: bytes | str, aad_: bytes) -> bytes:
+    if isinstance(dados, str):
+        dados = dados.encode()
+    nonce = os.urandom(12)
+    return V3 + nonce + AESGCM(dek).encrypt(nonce, dados, aad_)
+
+
+def decifrar_dek(dek: bytes, blob: bytes, aad_: bytes) -> bytes:
+    blob = bytes(blob)
+    if blob[:1] != V3:
+        raise ValueError("cifrado fora do formato v3")
+    return AESGCM(dek).decrypt(blob[1:13], blob[13:], aad_)
+
+
+def chave_pseudo(dek: bytes, inv_id: int, classe: str) -> bytes:
+    """K_pseudo da investigação por classe de pseudônimo (§5.3): morre com a DEK."""
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=str(inv_id).encode(),
+                info=f"kc-auditor/pseudo/v1/{classe}".encode()).derive(dek)
+
+
+def envolver_local(dek: bytes, inv_id: int, classe: str) -> bytes:
+    """Modo local: a DEK é envolvida por uma KEK derivada de AUDITOR_CHAVE (no modo vault, pelo Transit)."""
+    nonce = os.urandom(12)
+    return LOCAL_V1 + nonce + AESGCM(_chave(FINALIDADE_KEK_LOCAL)).encrypt(
+        nonce, dek, f"kc-auditor/kek|{inv_id}|{classe}".encode())
+
+
+def desenvolver_local(envelope: bytes, inv_id: int, classe: str) -> bytes:
+    e = bytes(envelope)
+    if not e.startswith(LOCAL_V1):
+        raise RuntimeError("DEK envolvida pelo Vault: use AUDITOR_MODO=vault (o modo local não abre envelopes do "
+                           "Vault)")
+    e = e[len(LOCAL_V1):]
+    return AESGCM(_chave(FINALIDADE_KEK_LOCAL)).decrypt(e[:12], e[12:], f"kc-auditor/kek|{inv_id}|{classe}".encode())
+
+
+# ------------------------------------------------------------------ campos livres da trilha (X25519 + AES-GCM)
+def par_trilha() -> tuple[bytes, bytes]:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey
+    k = X25519PrivateKey.generate()
+    return (k.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw),
+            k.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw, serialization.NoEncryption()))
+
+
+def _chave_selada(compartilhado: bytes, efemera: bytes, publica: bytes) -> bytes:
+    return HKDF(algorithm=hashes.SHA256(), length=32, salt=efemera + publica,
+                info=b"kc-auditor/trilha-livres/v1").derive(compartilhado)
+
+
+def selar_para(publica: bytes, dados: bytes, aad_: bytes) -> bytes:
+    """Cifra para a chave pública (só quem tem a privada lê): efêmera(32) + nonce(12) + cifrado."""
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+    e = X25519PrivateKey.generate()
+    ep = e.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+    k = _chave_selada(e.exchange(X25519PublicKey.from_public_bytes(publica)), ep, publica)
+    nonce = os.urandom(12)
+    return ep + nonce + AESGCM(k).encrypt(nonce, dados, aad_)
+
+
+def abrir_selado(privada: bytes, publica: bytes, blob: bytes, aad_: bytes) -> bytes:
+    from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
+    blob = bytes(blob)
+    ep, nonce, ct = blob[:32], blob[32:44], blob[44:]
+    k = _chave_selada(X25519PrivateKey.from_private_bytes(privada).exchange(X25519PublicKey.from_public_bytes(ep)),
+                      ep, publica)
+    return AESGCM(k).decrypt(nonce, ct, aad_)
 
 
 def gerar_chaves(destino: Path) -> tuple[str, Path]:
