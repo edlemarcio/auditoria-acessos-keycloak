@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import json
+import threading
+from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 
 from psycopg.types.json import Jsonb
@@ -240,13 +242,17 @@ def calcular(cx, inv_id: int) -> dict:
             cx.execute("INSERT INTO destaque (investigacao_id, tipo, inicio_ms, fim_ms, n) VALUES "
                        "(%s,'fora_expediente',%s,%s,%s)", (inv_id, ds["fora"]["primeiro"], ds["fora"]["ultimo"],
                                                            ds["fora"]["n"]))
-        cx.execute("""INSERT INTO analise (investigacao_id, versao, calculado_em, eventos, recalculo_pedido_em)
-            VALUES (%s, 1, now(), %s, NULL) ON CONFLICT (investigacao_id) DO UPDATE SET versao=analise.versao+1,
-            calculado_em=now(), eventos=EXCLUDED.eventos,
+        padrao = Filtros(cx, inv, {})
+        dp = (ds if (padrao.W, padrao.WA, padrao.args) == (f.W, f.WA, f.args)   # as categorias vão em args
+              else _destaques_brutos(cx, inv, padrao))
+        cx.execute("""INSERT INTO analise (investigacao_id, versao, calculado_em, eventos, recalculo_pedido_em,
+                                           destaques_padrao)
+            VALUES (%s, 1, now(), %s, NULL, %s) ON CONFLICT (investigacao_id) DO UPDATE SET versao=analise.versao+1,
+            calculado_em=now(), eventos=EXCLUDED.eventos, destaques_padrao=EXCLUDED.destaques_padrao,
             -- pedido feito depois do início deste cálculo continua pendente (o job refaz)
             recalculo_pedido_em=CASE WHEN analise.recalculo_pedido_em > now() THEN analise.recalculo_pedido_em END,
             motivo_recalculo=CASE WHEN analise.recalculo_pedido_em > now() THEN analise.motivo_recalculo END""",
-                   (inv_id, n))
+                   (inv_id, n, Jsonb(json.loads(json.dumps(dp, default=str)))))
     return {"eventos": n, "rajadas": len(ds["rajadas"]), "ip_novo": len(ds["ip_novo"] or []),
             "fora_expediente": ds["fora"]["n"]}
 
@@ -304,8 +310,38 @@ def _destaques_brutos(cx, inv: dict, f: Filtros) -> dict:
     return {"rajadas": rajadas(falhas), "fora": fora, "ip_novo": ip_novo}
 
 
-def destaques(cx, inv: dict, f: Filtros, rot: Rotulos, insts: dict) -> dict:
+# Os destaques brutos (rajadas, fora do expediente, IP novo) só mudam quando a análise é recalculada: guardados por
+# investigação, versão da análise e filtros. Só pseudônimos (os rótulos entram depois); a autorização é conferida
+# antes, a cada requisição (W6: sem isto, 20 analistas no mesmo dashboard de 500 mil eventos levavam 28 s).
+_CACHE_DESTAQUES: "OrderedDict[tuple, dict]" = OrderedDict()
+_TRAVA_DESTAQUES = threading.Lock()
+MAX_CACHE_DESTAQUES = 256
+
+
+def _destaques_em_cache(cx, inv: dict, f: Filtros) -> dict:
+    v = cx.execute("SELECT versao, calculado_em, destaques_padrao, (destaques_padrao IS NOT NULL) AS tem_padrao "
+                   "FROM analise WHERE investigacao_id=%s", (inv["id"],)).fetchone()
+    if not v:
+        return _destaques_brutos(cx, inv, f)
+    if v["tem_padrao"] and not f.q:   # dashboard sem filtro: calculado pelo worker junto com a análise
+        return v["destaques_padrao"]
+    chave = (inv["id"], v["versao"], str(v["calculado_em"]), f.W, f.WA,
+             json.dumps(f.args, sort_keys=True, default=str))
+    with _TRAVA_DESTAQUES:
+        d = _CACHE_DESTAQUES.get(chave)
+        if d is not None:
+            _CACHE_DESTAQUES.move_to_end(chave)
+            return d
     d = _destaques_brutos(cx, inv, f)
+    with _TRAVA_DESTAQUES:
+        _CACHE_DESTAQUES[chave] = d
+        while len(_CACHE_DESTAQUES) > MAX_CACHE_DESTAQUES:
+            _CACHE_DESTAQUES.popitem(last=False)
+    return d
+
+
+def destaques(cx, inv: dict, f: Filtros, rot: Rotulos, insts: dict) -> dict:
+    d = _destaques_em_cache(cx, inv, f)
     itens = []
     if d["fora"]["n"]:
         itens.append({"tipo": "fora_expediente", "titulo": "Logins fora do expediente", "n": d["fora"]["n"],

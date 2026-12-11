@@ -291,6 +291,11 @@ def cmd_revelar_evento(a):
           f"pacote.zip --revelacao {a.saida})")
 
 
+def cmd_rotacionar(a):
+    from .rotacao import main as rotacionar
+    print(json.dumps(rotacionar(a.chave, a.aposentar), ensure_ascii=False))
+
+
 def cmd_api(a):
     from .api import servir
     servir(a.porta)
@@ -362,6 +367,10 @@ def main():
     p.set_defaults(f=cmd_verificar_cadeia)
     p = sp.add_parser("api"); p.add_argument("--porta", type=int, default=8000); p.set_defaults(f=cmd_api)
     p = sp.add_parser("assinador"); p.add_argument("--porta", type=int, default=8319); p.set_defaults(f=cmd_assinador)
+    p = sp.add_parser("rotacionar", help="Operador do Vault: gira uma chave e re-envolve (W6)")
+    p.add_argument("--chave", required=True, choices=["kek", "segredos", "historico", "assinatura"])
+    p.add_argument("--aposentar", action="store_true", help="sobe o min_decryption_version (depois da retenção)")
+    p.set_defaults(f=cmd_rotacionar)
     p = sp.add_parser("publicar-chave")
     p.add_argument("--destino", action="append",
                    default=["chaves_publicas/chaves.json", "verificador/kc_verificar/chaves/chaves.json"])

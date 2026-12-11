@@ -716,6 +716,79 @@ A comparação usa só rótulos.
   duas investigações), como já acontecia com as rotas da W2 e da W4.
 * O assinador fala HTTP com segredo compartilhado. Em produção, o canal é mTLS, como o chaveiro.
 
+## Homologação: etapa W6 (0.9.0)
+
+O relatório completo da etapa, com os números e as pendências, está em [HOMOLOGACAO_W6.md](HOMOLOGACAO_W6.md).
+
+**Backup, restauração e rotação de chaves.** O procedimento do Operador do Vault está em
+[OPERACAO_CHAVES_E_BACKUP.md](OPERACAO_CHAVES_E_BACKUP.md). Os comandos:
+
+```bash
+python infra/backup.py backup --banco auditor --saida backups/AAAA-MM-DD
+python infra/backup.py restaurar --dir backups/AAAA-MM-DD --banco auditor_restaurado --vault-porta 8210
+python -m auditor rotacionar --chave kek|segredos|historico|assinatura [--aposentar]
+```
+
+* O backup do banco sozinho não abre nada: as DEKs estão todas envolvidas pelo Vault.
+* O Vault restaurado sobe selado e só abre com a chave de abertura.
+* A rotação re-envolve os envelopes no Vault (`rewrap`), sem recifrar eventos, com o token da política `rotacao`
+  (`infra/vault_setup.py`) e o papel `kc_rotacao` (`infra/papeis.sql`, `-v senha_rotacao=…`).
+* A versão antiga da `K_assinatura` fica com `aposentada_em`. O verificador recusa assinatura com versão aposentada
+  carimbada depois dessa data.
+* `kc-verificar --chaves <lista>` aceita uma lista publicada mais nova. Para a mesma chave, as datas de aposentadoria
+  e revogação da lista nova valem sobre as embutidas.
+
+**Segurança.**
+
+* Cabeçalhos completos:
+  * CSP com `base-uri` e `form-action`;
+  * `Permissions-Policy`, COOP e CORP;
+  * HSTS em HTTPS;
+  * nenhum cabeçalho `server`.
+* `/api/docs` só fora da produção.
+* `volta` do login só com caminho relativo seguro.
+* Filtros validados, com 422 sem eco do valor, e NUL recusado com 400.
+* Limites por usuário:
+
+  | Variável | Padrão | Onde é contado |
+  | --- | --- | --- |
+  | `AUDITOR_LIMITE_REQ_MIN` | 600 requisições por minuto | por processo da API |
+  | `AUDITOR_LIMITE_VERIFICACOES_HORA` | 10 | no banco |
+  | `AUDITOR_LIMITE_PACOTES_HORA` | 10 | no banco |
+
+* O logout pelo canal de retorno lê o corpo sem `python-multipart`.
+* A faxina do worker apaga uploads de verificação órfãos.
+* O verificador recusa DTD no XLSX.
+
+**Desempenho.** Os destaques do dashboard com o filtro padrão são gravados pelo worker no recálculo
+(`analise.destaques_padrao`, migração 0016). Os destaques com outros filtros ficam em cache por versão da análise.
+
+**Acessibilidade.** Os scripts WCAG 2.2 de `web/e2e/wcag22.ts` conferem reflow a 320 px, espaçamento de texto e foco
+não encoberto, além do axe. Tabelas largas rolam dentro do próprio contêiner, e os botões quebram linha.
+
+**Testes:**
+
+```bash
+python tests/restauracao.py          # backup, restauração (banco e Vault novos), chaveiro fora do ar, rotação (36)
+python tests/seguranca.py            # pentest interno: rotas, IDOR, CSRF, cabeçalhos, login, filtros, uploads, limites (28)
+python tests/carga_concorrente.py    # 20 analistas em 500 mil eventos + pacote em paralelo (9)
+cd web && npx playwright test wcag22.spec.ts && npm run e2e:aceite    # dublês e API integrada
+```
+
+**Insumos para pessoas:**
+
+* [ROTEIRO_TESTE_USUARIOS.md](ROTEIRO_TESTE_USUARIOS.md): teste moderado, SUS e tarefas-chave;
+* [RIPD_REVISAO_W6.md](RIPD_REVISAO_W6.md): para o encarregado.
+
+**Ficou para depois (bloqueia a produção, não a homologação):**
+
+* guarda e expurgo (§5.7);
+* pentest externo;
+* teste com usuários;
+* AC-Raiz da ICP-Brasil;
+* assinador por mTLS;
+* regras do chaveiro no modo vault para as finalidades da W2, da W4 e da W5.
+
 ## Acessos da stack de teste
 
 | O quê | Endereço | Usuário | Senha |
