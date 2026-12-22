@@ -8,156 +8,16 @@ from psycopg.rows import dict_row
 
 DSN = os.environ.get("AUDITOR_DSN", "postgresql://postgres@127.0.0.1/auditor")
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS instancia (
-  id serial PRIMARY KEY,
-  nome text UNIQUE NOT NULL,
-  url text NOT NULL,                 -- ex.: https://sso.exemplo.gov.br  (KC 18 legado: inclua /auth)
-  realm_auth text NOT NULL DEFAULT 'master',
-  client_id text NOT NULL,
-  segredo_cifrado bytea NOT NULL,
-  ca_path text,
-  concorrencia int NOT NULL DEFAULT 2,
-  req_por_s real NOT NULL DEFAULT 5,
-  versao_declarada text,
-  mapeamento jsonb NOT NULL DEFAULT '{"cpf": "cpf", "titulo": "tituloEleitor"}',
-  buscar_username boolean NOT NULL DEFAULT true,
-  realms_esperados text[] NOT NULL DEFAULT '{}',
-  realm_homologacao text,
-  usuario_sonda text,
-  sondas jsonb,
-  sondas_em timestamptz,
-  criado_em timestamptz NOT NULL DEFAULT now()
-);
-CREATE TABLE IF NOT EXISTS realm_snapshot (
-  id bigserial PRIMARY KEY,
-  instancia_id int NOT NULL REFERENCES instancia(id),
-  realm text NOT NULL,
-  lido_em timestamptz NOT NULL DEFAULT now(),
-  visivel boolean NOT NULL,
-  config jsonb,
-  user_profile jsonb,
-  federacao jsonb,
-  status text NOT NULL,
-  detalhe text,
-  acao text
-);
-CREATE TABLE IF NOT EXISTS investigacao (
-  id serial PRIMARY KEY,
-  criado_em timestamptz NOT NULL DEFAULT now(),
-  operador text NOT NULL,
-  justificativa text NOT NULL,
-  tipo text NOT NULL,
-  alvo_cifrado bytea NOT NULL,
-  alvo_hmac text NOT NULL,
-  alvo_mascarado text NOT NULL,
-  inicio_ms bigint NOT NULL,
-  fim_ms bigint NOT NULL,
-  fuso text NOT NULL,
-  granularidade text NOT NULL,
-  status text NOT NULL DEFAULT 'na_fila',
-  parametros jsonb NOT NULL DEFAULT '{}',
-  execucao_anterior int REFERENCES investigacao(id),
-  concluido_em timestamptz
-);
-CREATE TABLE IF NOT EXISTS conta (
-  id serial PRIMARY KEY,
-  investigacao_id int NOT NULL REFERENCES investigacao(id),
-  instancia_id int NOT NULL REFERENCES instancia(id),
-  realm text NOT NULL,
-  user_id text,                      -- NULL = varredura de falhas sem userId
-  username text,
-  email text,
-  criado_ms bigint,
-  habilitada boolean,
-  origem text,
-  via text NOT NULL,                 -- atributo | username | historico | informada | varredura
-  incluida boolean NOT NULL DEFAULT true,
-  UNIQUE (investigacao_id, instancia_id, realm, user_id)
-);
-CREATE TABLE IF NOT EXISTS tarefa (
-  id bigserial PRIMARY KEY,
-  investigacao_id int NOT NULL REFERENCES investigacao(id),
-  conta_id int NOT NULL REFERENCES conta(id),
-  inicio_ms bigint NOT NULL,
-  fim_ms bigint NOT NULL,            -- exclusivo
-  modo text NOT NULL,
-  status text NOT NULL DEFAULT 'pendente',
-  cursor_ms bigint,
-  offset_n int NOT NULL DEFAULT 0,
-  eventos int NOT NULL DEFAULT 0,
-  tentativas int NOT NULL DEFAULT 0,
-  erro text,
-  releitura text,                    -- NULL | ok | divergente | expirado
-  lease_ate timestamptz,
-  atualizado timestamptz NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS ix_tarefa_fila ON tarefa (investigacao_id, status);
-CREATE TABLE IF NOT EXISTS evento (
-  investigacao_id int NOT NULL,
-  instancia_id int NOT NULL,
-  realm text NOT NULL,
-  id text NOT NULL,
-  conta_id int NOT NULL,
-  time_ms bigint NOT NULL,
-  type text NOT NULL,
-  client_id text,
-  user_id text,
-  session_id text,
-  ip text,
-  error text,
-  details jsonb,
-  bruto jsonb NOT NULL,
-  PRIMARY KEY (investigacao_id, instancia_id, realm, id)
-);
-CREATE INDEX IF NOT EXISTS ix_evento_tempo ON evento (investigacao_id, time_ms);
-CREATE TABLE IF NOT EXISTS requisicao (
-  id bigserial PRIMARY KEY,
-  investigacao_id int,
-  instancia_id int NOT NULL,
-  metodo text NOT NULL,
-  caminho text NOT NULL,
-  params jsonb,
-  status int,
-  inicio timestamptz NOT NULL,
-  ms real NOT NULL,
-  sha256 text,
-  bytes int,
-  coletor text NOT NULL
-);
-CREATE TABLE IF NOT EXISTS cobertura (
-  investigacao_id int NOT NULL,
-  instancia_id int NOT NULL,
-  realm text NOT NULL,
-  conta_id int,
-  classe text NOT NULL,              -- coberto | parcial | sem_dados
-  status text NOT NULL,
-  detalhe text,
-  acao text,
-  desde_ms bigint
-);
-CREATE TABLE IF NOT EXISTS historico_identidade (
-  alvo_hmac text NOT NULL,
-  instancia_id int NOT NULL,
-  realm text NOT NULL,
-  user_id text NOT NULL,
-  username text,
-  visto_em timestamptz NOT NULL DEFAULT now(),
-  PRIMARY KEY (alvo_hmac, instancia_id, realm, user_id)
-);
-CREATE TABLE IF NOT EXISTS trilha_auditoria (
-  id bigserial PRIMARY KEY,
-  quando timestamptz NOT NULL DEFAULT now(),
-  operador text NOT NULL,
-  acao text NOT NULL,
-  investigacao_id int,
-  detalhe jsonb
-);
-CREATE OR REPLACE FUNCTION trilha_somente_insercao() RETURNS trigger LANGUAGE plpgsql AS $$
-BEGIN RAISE EXCEPTION 'trilha_auditoria aceita somente inserção'; END $$;
-DROP TRIGGER IF EXISTS trg_trilha_ro ON trilha_auditoria;
-CREATE TRIGGER trg_trilha_ro BEFORE UPDATE OR DELETE ON trilha_auditoria
-  FOR EACH ROW EXECUTE FUNCTION trilha_somente_insercao();
+
+
+
+# Snapshots de realm de uma investigação (parâmetro nomeado %(inv)s). Investigações anteriores à 0.2.0 não têm
+# investigacao_id nos snapshots: para elas vale a janela entre a criação e a conclusão da investigação.
+SNAPSHOTS_DA_INVESTIGACAO = """
+  (s.investigacao_id = %(inv)s OR (s.investigacao_id IS NULL
+   AND NOT EXISTS (SELECT 1 FROM realm_snapshot x WHERE x.investigacao_id = %(inv)s)
+   AND s.lido_em >= (SELECT criado_em FROM investigacao WHERE id = %(inv)s)
+   AND s.lido_em <= COALESCE((SELECT concluido_em FROM investigacao WHERE id = %(inv)s), now())))
 """
 
 
@@ -165,12 +25,131 @@ def conectar(autocommit: bool = True) -> psycopg.Connection:
     return psycopg.connect(DSN, autocommit=autocommit, row_factory=dict_row)
 
 
-def criar_esquema():
+def migrar_esquema(revisao: str = "head"):
+    """Aplica as migrações do Alembic (auditor/migracoes) até a revisão pedida."""
+    from pathlib import Path
+
+    from alembic import command
+    from alembic.config import Config
+    cfg = Config()
+    cfg.set_main_option("script_location", str(Path(__file__).parent / "migracoes"))
+    command.upgrade(cfg, revisao)
+
+
+def criar_esquema() -> dict | None:
+    """Cria/atualiza o esquema (Alembic) e converte segredos e alvos antigos para o formato de chaves v2."""
+    import os
+    migrar_esquema()
     with conectar() as cx:
-        cx.execute(SCHEMA)
+        if os.environ.get("AUDITOR_MODO", "local") != "local" or not os.environ.get("AUDITOR_CHAVE"):
+            return None   # sem chave não há o que migrar (instalação nova ou só esquema)
+        from .chaves import migrar_deks
+        from .cripto import migrar_chaves
+        feitos = migrar_chaves(cx)
+        feitos["deks"] = migrar_deks(cx)
+        from .migrar_cifra import migrar
+        feitos["cifra"] = migrar(cx)
+        return feitos
+
+
+# ------------------------------------------------------------------ trilha encadeada (W0b, PROPOSTA_WEB §6.3)
+CHAVE_TRILHA = 0x6B74                      # advisory lock por cadeia
+CAMPOS_LIVRES = ("justificativa", "motivo", "alvo")
+
+
+def genese(cadeia: int) -> str:
+    import hashlib
+    return hashlib.sha256(f"kc-auditor/trilha/v1|{cadeia}".encode()).hexdigest()
+
+
+def registro_trilha(r: dict) -> dict:
+    """O que o hash de um registro cobre: campos estruturados e o compromisso com sal dos campos livres (não o texto
+    nem o cifrado). Assim trilha.jsonl, sem textos, recalcula a cadeia, que continua verificável depois do expurgo."""
+    from datetime import timezone
+    return {"cadeia": r["cadeia"], "seq": r["seq"], "quando": r["quando"].astimezone(timezone.utc).isoformat(),
+            "operador": r["operador"], "acao": r["acao"], "investigacao_id": r["investigacao_id"],
+            "detalhe": r["detalhe"] or {}, "livres": r["livres_compromisso"], "anterior": r["hash_anterior"]}
+
+
+def hash_registro(r: dict) -> str:
+    import hashlib
+
+    import rfc8785
+    return hashlib.sha256(rfc8785.dumps(registro_trilha(r))).hexdigest()
+
+
+def compromisso_livre(sal: bytes, valor) -> str:
+    import hashlib
+
+    import rfc8785
+    return hashlib.sha256(b"\x00" + sal + rfc8785.dumps(valor)).hexdigest()
+
+
+def aad_livres(cadeia: int, seq: int) -> bytes:
+    return f"kc-auditor/trilha|{cadeia}|{seq}".encode()
 
 
 def trilha(cx, operador: str, acao: str, investigacao_id: int | None = None, **detalhe):
+    """Acrescenta um registro à cadeia da investigação (ou à global). Campos livres (justificativa, motivo, alvo)
+    saem do detalhe: ficam cifrados para a chave pública da investigação, e no hash entra só o compromisso."""
+    import json
+    import os as _os
+    from datetime import datetime, timezone
+
     from psycopg.types.json import Jsonb
-    cx.execute("INSERT INTO trilha_auditoria (operador, acao, investigacao_id, detalhe) VALUES (%s,%s,%s,%s)",
-               (operador, acao, investigacao_id, Jsonb(detalhe)))
+
+    from . import cripto
+    livres = {k: detalhe.pop(k) for k in CAMPOS_LIVRES if detalhe.get(k) is not None}
+    detalhe = json.loads(json.dumps(detalhe, default=str))
+    cadeia = investigacao_id or 0
+    with cx.transaction():
+        cx.execute("SELECT pg_advisory_xact_lock(%s, %s)", (CHAVE_TRILHA, cadeia))
+        u = cx.execute("SELECT seq, hash FROM trilha_auditoria WHERE cadeia=%s ORDER BY seq DESC LIMIT 1",
+                       (cadeia,)).fetchone()
+        seq, anterior = (u["seq"] + 1, u["hash"]) if u else (1, genese(cadeia))
+        comp = cif = None
+        if livres:
+            sais = {k: _os.urandom(32) for k in livres}
+            comp = {k: compromisso_livre(sais[k], v) for k, v in livres.items()}
+            pub = cx.execute("SELECT trilha_publica FROM investigacao WHERE id=%s",
+                             (investigacao_id,)).fetchone()["trilha_publica"] if investigacao_id else None
+            if pub:   # sem chave pública (cadeia global): só o compromisso; o texto não é guardado
+                cif = cripto.selar_para(bytes(pub), json.dumps({k: {"valor": v, "sal": sais[k].hex()}
+                                                                for k, v in livres.items()},
+                                                               ensure_ascii=False).encode(), aad_livres(cadeia, seq))
+        r = {"cadeia": cadeia, "seq": seq, "quando": datetime.now(timezone.utc), "operador": operador, "acao": acao,
+             "investigacao_id": investigacao_id, "detalhe": detalhe, "livres_compromisso": comp,
+             "hash_anterior": anterior}
+        h = hash_registro(r)
+        cx.execute("INSERT INTO trilha_auditoria (quando, operador, acao, investigacao_id, detalhe, cadeia, seq, "
+                   "hash_anterior, hash, livres_cifrado, livres_compromisso) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                   (r["quando"], operador, acao, investigacao_id, Jsonb(detalhe), cadeia, seq, anterior,
+                    h, cif, Jsonb(comp) if comp else None))
+    # cópia para o SIEM (§6.3): só ação, ator, horário, investigação e hashes; nada do detalhe nem texto livre
+    from . import siem
+    siem.enviar("trilha", ator=operador, investigacao=investigacao_id, registro=acao, cadeia=cadeia, seq=seq,
+                sha256=h)
+
+
+def verificar_cadeia(cx, cadeia: int | None = None) -> dict[int, list[str]]:
+    """Confere continuidade (seq, hash anterior) e o hash de cada registro. Devolve problemas por cadeia."""
+    out: dict[int, list[str]] = {}
+    filtro = "WHERE cadeia=%s" if cadeia is not None else "WHERE cadeia IS NOT NULL"
+    atual, prev, esperado = None, None, 1
+    for r in cx.execute(f"SELECT * FROM trilha_auditoria {filtro} ORDER BY cadeia, seq",
+                        (cadeia,) if cadeia is not None else ()):
+        if r["cadeia"] != atual:
+            atual, prev, esperado = r["cadeia"], genese(r["cadeia"]), 1
+            out[atual] = []
+        p = out[atual]
+        if r["seq"] != esperado:
+            p.append(f"seq {r['seq']}: esperado {esperado} (registro faltando)")
+        if r["hash_anterior"] != prev:
+            p.append(f"seq {r['seq']}: hash anterior não confere")
+        if hash_registro(r) != r["hash"]:
+            p.append(f"seq {r['seq']}: hash do registro não confere (registro alterado)")
+        prev, esperado = r["hash"], r["seq"] + 1
+    sem = cx.execute("SELECT count(*) n FROM trilha_auditoria WHERE hash IS NULL").fetchone()["n"]
+    if sem and cadeia is None:
+        out.setdefault(-1, []).append(f"{sem} registro(s) fora de cadeia (anteriores à W0b, não migrados)")
+    return out

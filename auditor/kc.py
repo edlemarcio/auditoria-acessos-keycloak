@@ -12,7 +12,7 @@ import httpx
 from psycopg.types.json import Jsonb
 
 from . import __version__
-from .cripto import decifrar
+from . import chaves, redigir
 from .db import conectar
 
 
@@ -37,27 +37,59 @@ class FalhaTemporaria(ErroKC):
 
 
 class Orcamento:
-    """Limite compartilhado por instância: requisições simultâneas e requisições por segundo."""
+    """Limite por instância, compartilhado entre **todos os processos** que usam o mesmo banco do auditor
+    (workers, API, CLI): requisições simultâneas e requisições por segundo.
 
-    def __init__(self, concorrencia: int, req_por_s: float):
-        self.sem = threading.BoundedSemaphore(concorrencia)
-        # 1% de folga: a resolução do relógio não deixa 6 envios caberem em 1 s com orçamento de 5
-        self.intervalo = 1.01 / req_por_s
-        self.proximo = time.monotonic()
-        self.lock = threading.Lock()
+    * Taxa: `orcamento_instancia.proximo` guarda o horário da próxima vaga. Quem vai enviar trava a linha, dorme até
+      o horário (sem consultar em laço) e grava a vaga seguinte a partir do horário real de envio.
+    * Concorrência: N advisory locks de sessão por instância; cada thread usa uma conexão dedicada, fora de
+      qualquer pool, e o lock é liberado ao fim da requisição ou com a queda da conexão.
+    """
+
+    CHAVE = 0x6B63   # namespace dos advisory locks ("kc")
+
+    def __init__(self, instancia_id: int, concorrencia: int, req_por_s: float):
+        self.inst_id = instancia_id
+        self.concorrencia = concorrencia
+        # 3% de folga: cobre a variação entre a liberação da vaga e o envio de fato, em processos diferentes
+        self.intervalo = 1.03 / req_por_s
+        self._local = threading.local()
+        with conectar() as cx:
+            cx.execute("INSERT INTO orcamento_instancia (instancia_id) VALUES (%s) ON CONFLICT DO NOTHING",
+                       (instancia_id,))
+
+    def _cx(self):
+        cx = getattr(self._local, "cx", None)
+        if cx is None or cx.closed:
+            cx = self._local.cx = conectar()
+        return cx
 
     def __enter__(self):
-        self.sem.acquire()
-        with self.lock:
-            agora = time.monotonic()
-            espera = self.proximo - agora
-            self.proximo = max(agora, self.proximo) + self.intervalo
-        if espera > 0:
-            time.sleep(espera)
+        cx = self._cx()
+        while True:   # vaga de concorrência
+            for slot in range(self.concorrencia):
+                if cx.execute("SELECT pg_try_advisory_lock(%s, %s) AS ok",
+                              (self.CHAVE, self.inst_id * 1024 + slot)).fetchone()["ok"]:
+                    self._local.slot = slot
+                    break
+            else:
+                time.sleep(0.05)
+                continue
+            break
+        # o lock da linha fica com quem vai enviar até o horário de envio; a vaga seguinte é calculada a partir do
+        # horário real (e não do reservado), para que um processo que acordou atrasado não encurte o intervalo
+        with cx.transaction():
+            espera = cx.execute("SELECT extract(epoch FROM proximo - clock_timestamp())::float AS espera "
+                                "FROM orcamento_instancia WHERE instancia_id=%s FOR UPDATE",
+                                (self.inst_id,)).fetchone()["espera"]
+            if espera > 0:
+                time.sleep(espera)
+            cx.execute("UPDATE orcamento_instancia SET proximo = clock_timestamp() + make_interval(secs => %s) "
+                       "WHERE instancia_id=%s", (self.intervalo, self.inst_id))
         return self
 
     def __exit__(self, *exc):
-        self.sem.release()
+        self._cx().execute("SELECT pg_advisory_unlock(%s, %s)", (self.CHAVE, self.inst_id * 1024 + self._local.slot))
 
 
 _ORCAMENTOS: dict[int, Orcamento] = {}
@@ -67,11 +99,14 @@ _ORC_LOCK = threading.Lock()
 class ClienteKC:
     TENTATIVAS = 6
 
-    def __init__(self, instancia: dict, investigacao_id: int | None = None, registrar: bool = True):
+    def __init__(self, instancia: dict, investigacao_id: int | None = None, registrar: bool = True,
+                 finalidade: str | None = None):
         self.inst = instancia
         self.investigacao_id = investigacao_id
         self.registrar = registrar
-        self.segredo = decifrar(instancia["segredo_cifrado"])
+        self.finalidade = finalidade or ("coleta" if investigacao_id else "sondas")
+        self.segredo = chaves.segredo(instancia, self.finalidade)
+        self._cofre = None
         verify = instancia.get("ca_path") or True
         self.http = httpx.Client(base_url=instancia["url"].rstrip("/"), timeout=30.0, verify=verify,
                                  trust_env=False)
@@ -79,8 +114,10 @@ class ClienteKC:
         self._expira = 0.0
         self._tlock = threading.Lock()
         with _ORC_LOCK:
-            self.orc = _ORCAMENTOS.setdefault(instancia["id"], Orcamento(instancia["concorrencia"],
-                                                                         instancia["req_por_s"]))
+            if instancia["id"] not in _ORCAMENTOS:
+                _ORCAMENTOS[instancia["id"]] = Orcamento(instancia["id"], instancia["concorrencia"],
+                                                         instancia["req_por_s"])
+            self.orc = _ORCAMENTOS[instancia["id"]]
         self._log_cx = conectar() if registrar else None
         self._log_lock = threading.Lock()
         self.relogio_diferenca_s: float | None = None
@@ -104,7 +141,16 @@ class ClienteKC:
             return self._token
 
     # ------------------------------------------------------------ requisição
-    def get(self, caminho: str, params: list[tuple[str, str]] | dict | None = None):
+    @property
+    def cofre(self):
+        if self._cofre is None:
+            from .sigilo import Cofre
+            self._cofre = Cofre(self.investigacao_id, self.finalidade)
+        return self._cofre
+
+    def get(self, caminho: str, params: list[tuple[str, str]] | dict | None = None, guardar=None):
+        """`guardar` (corpo minimizado, §6.1): "inteiro" guarda a resposta inteira cifrada; uma função guarda só as
+        linhas aproveitadas, com a posição na página; None, só o hash e o tamanho."""
         tentativa, renovou = 0, False
         while True:
             tentativa += 1
@@ -122,7 +168,7 @@ class ClienteKC:
             except (httpx.TimeoutException, httpx.TransportError) as e:
                 erro = e
             ms = (time.monotonic() - t0) * 1000
-            self._registrar(caminho, params, status, ini, ms, corpo)
+            self._registrar(caminho, params, status, ini, ms, corpo, guardar if status == 200 else None)
 
             if status == 200:
                 return json.loads(corpo)
@@ -141,18 +187,31 @@ class ClienteKC:
             # 429, 5xx, timeout: espera exponencial com variação aleatória
             time.sleep(min(30.0, 0.5 * 2 ** (tentativa - 1)) * random.uniform(0.5, 1.5))
 
-    def _registrar(self, caminho, params, status, ini, ms, corpo):
+    def _registrar(self, caminho, params, status, ini, ms, corpo, guardar=None):
         if not self.registrar:
             return
         p = params if isinstance(params, dict) else (
             {k: [v for kk, v in params if kk == k] if sum(1 for kk, _ in params if kk == k) > 1 else v
              for k, v in params} if params else None)
+        p_red = redigir.params(p)
         with self._log_lock:
+            rid = self._log_cx.execute("SELECT nextval('requisicao_id_seq') AS n").fetchone()["n"]
+            cif = corpo_c = tipo = None
+            if self.investigacao_id:
+                cf = self.cofre
+                cif = cf.cifrar("requisicao", "cifrado", rid, {"caminho": caminho, "params": p})
+                if guardar == "inteiro":
+                    corpo_c, tipo = cf.cifrar_bytes("requisicao", "corpo", rid, corpo), "inteiro"
+                elif callable(guardar):
+                    linhas = [[i, x] for i, x in enumerate(json.loads(corpo)) if guardar(x)]
+                    corpo_c, tipo = cf.cifrar("requisicao", "corpo", rid, linhas), "linhas"
             self._log_cx.execute(
-                "INSERT INTO requisicao (investigacao_id, instancia_id, metodo, caminho, params, status, inicio, ms,"
-                " sha256, bytes, coletor) VALUES (%s,%s,'GET',%s,%s,%s,%s,%s,%s,%s,%s)",
-                (self.investigacao_id, self.inst["id"], caminho, Jsonb(p) if p else None, status, ini, ms,
-                 hashlib.sha256(corpo).hexdigest() if corpo else None, len(corpo), __version__))
+                "INSERT INTO requisicao (id, investigacao_id, instancia_id, metodo, caminho, params, status, inicio, "
+                "ms, sha256, bytes, coletor, cifrado, corpo_cifrado, corpo_tipo) "
+                "VALUES (%s,%s,%s,'GET',%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                (rid, self.investigacao_id, self.inst["id"], redigir.caminho(caminho),
+                 Jsonb(p_red) if p_red else None, status, ini, ms,
+                 hashlib.sha256(corpo).hexdigest() if corpo else None, len(corpo), __version__, cif, corpo_c, tipo))
 
     def fechar(self):
         self.http.close()
@@ -163,8 +222,8 @@ class ClienteKC:
     def realms(self):
         return self.get("/admin/realms", {"briefRepresentation": "true"})
 
-    def eventos(self, realm: str, params: list[tuple[str, str]]):
-        evs = self.get(f"/admin/realms/{realm}/events", params)
+    def eventos(self, realm: str, params: list[tuple[str, str]], guardar=None):
+        evs = self.get(f"/admin/realms/{realm}/events", params, guardar)
         # Keycloak <= 21 / RH-SSO 7.x não expõe o id do evento: id sintético pelo conteúdo + nº da ocorrência
         # na resposta (eventos idênticos no mesmo ms são distintos; o modo dia lê o dia numa página só)
         vistos: dict[str, int] = {}
