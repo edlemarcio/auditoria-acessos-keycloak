@@ -2,7 +2,7 @@
  * Dados de mentira dos dublês (só `vite dev` com VITE_DUBLES=1 e testes). Nenhum dado real: alvos já mascarados,
  * nomes inventados. O dublê faz o papel do servidor, inclusive calcular `acoes` — a tela não calcula nada disso.
  */
-import type { Acao, Detalhe, Notificacao, Pacote, Perfil } from '../api/tipos'
+import type { Acao, AcaoGuarda, Detalhe, Guarda, Notificacao, Pacote, Perfil } from '../api/tipos'
 
 export interface UsuarioDuble { sub: string; usuario: string; nome: string; unidade: string; papeis: string[]; coordenador?: boolean }
 
@@ -22,6 +22,8 @@ export interface InvDuble extends Omit<Detalhe, 'acoes'> {
   aprovador_usuario?: string
   preservacao_pedida?: boolean
   progresso_interno?: number
+  /** guarda (§5.7) sem as ações: elas saem de guardaPara, por perfil */
+  guarda_base?: Omit<Guarda, 'acoes'>
 }
 
 const dia = 86_400_000
@@ -53,6 +55,32 @@ function inv(id: number, status: string, extra: Partial<InvDuble> = {}): InvDubl
   }
 }
 
+const TERMINADAS = ['concluida', 'concluida_com_lacunas', 'falhou', 'cancelada', 'retencao_legal']
+
+export function guardaBase(extra: Partial<Omit<Guarda, 'acoes'>> = {}): Omit<Guarda, 'acoes'> {
+  return { gatilho: null, gatilho_em: null, temporalidade: { meses: 60, tipo_processo: '*' }, expurgo_em: null, aviso_em: null,
+    retencao_legal: false, retencao_desde: null, analise_concluida_em: null, analise_automatica_em: isoDias(55),
+    terceiros_descartados_em: null, terceiros_descarte_em: isoDias(145), expurgada_em: null, expurgo_efetivo_em: null, pedido: null,
+    ...extra }
+}
+
+/** O mesmo que expurgo.visao no servidor: as ações de guarda de cada perfil. */
+export function guardaPara(i: InvDuble, u: UsuarioDuble): Guarda | null {
+  if (!TERMINADAS.includes(i.status) && i.status !== 'expurgada') return null
+  const g = i.guarda_base ?? guardaBase()
+  const vinc = (i.solicitante_usuario === u.usuario && u.papeis.includes('solicitante'))
+    || (i.investigador_usuario === u.usuario && u.papeis.includes('investigador'))
+  const a: AcaoGuarda[] = []
+  if (i.status !== 'expurgada') {
+    if (vinc) a.push('informar_gatilho')
+    if (i.investigador_usuario === u.usuario && !g.analise_concluida_em) a.push('concluir_analise')
+    if (!g.retencao_legal && (vinc || u.papeis.includes('aprovador'))) a.push('ativar_retencao')
+    if (g.retencao_legal && u.papeis.includes('aprovador') && !vinc) a.push('levantar_retencao')
+    if (vinc && !g.retencao_legal && !g.pedido) a.push('pedir_expurgo_antecipado')
+  }
+  return { ...g, acoes: a }
+}
+
 export function semente(): InvDuble[] {
   return [
     inv(41, 'rascunho', { processo: null, linha_do_tempo: [{ status: 'rascunho', quando: isoDias(-1), por: 'Sofia Lima' }] }),
@@ -81,15 +109,24 @@ export function semente(): InvDuble[] {
     inv(34, 'pausada', { investigador_usuario: 'investigador1', investigador: 'Igor Melo', progresso_pct: 70, progresso_interno: 70 }),
     inv(33, 'concluida', { investigador_usuario: 'investigador1', investigador: 'Igor Melo', aprovador_usuario: 'aprovador1',
       progresso_pct: 100 }),
-    inv(32, 'concluida_com_lacunas', { investigador_usuario: 'investigador1', investigador: 'Igor Melo', progresso_pct: 100 }),
+    inv(32, 'concluida_com_lacunas', { investigador_usuario: 'investigador1', investigador: 'Igor Melo', progresso_pct: 100,
+      guarda_base: guardaBase({ gatilho: 'arquivamento', gatilho_em: dataDias(-1860), expurgo_em: dataDias(-35), aviso_em: isoDias(-31),
+        analise_concluida_em: isoDias(-200), terceiros_descartados_em: isoDias(-110), terceiros_descarte_em: null,
+        pedido: { id: 78, tipo: 'expurgo', desde: isoDias(-1) } }) }),
     inv(31, 'falhou', { investigador_usuario: 'investigador1', investigador: 'Igor Melo', progresso_pct: 12 }),
     inv(30, 'recusada', { aprovador_usuario: 'aprovador1', linha_do_tempo: [
       { status: 'aguardando_aprovacao', quando: isoDias(-10), por: 'Sofia Lima' },
       { status: 'recusada', quando: isoDias(-9), por: 'Ana Prado', motivo: 'Fora da competência da corregedoria.' }] }),
     inv(29, 'cancelada'),
-    inv(28, 'retencao_legal', { investigador_usuario: 'investigador1', investigador: 'Igor Melo' }),
+    inv(28, 'retencao_legal', { investigador_usuario: 'investigador1', investigador: 'Igor Melo',
+      guarda_base: guardaBase({ retencao_legal: true, retencao_desde: isoDias(-12), terceiros_descarte_em: null }) }),
     ...Array.from({ length: 24 }, (_, k) => inv(27 - k, 'concluida', { investigador_usuario: 'investigador2',
       investigador: 'Ivo Nunes', criado_em: isoDias(-20 - k) })),
+    inv(3, 'expurgada', { alvo_mascarado: null, processo: null, justificativa: null, investigador_usuario: 'investigador1',
+      investigador: 'Igor Melo', criado_em: isoDias(-2400), expiracao: [], estimativa: null,
+      guarda_base: guardaBase({ gatilho: 'transito_em_julgado', gatilho_em: dataDias(-2000), expurgo_em: dataDias(-170),
+        aviso_em: isoDias(-200), analise_concluida_em: isoDias(-2300), terceiros_descartados_em: isoDias(-2200),
+        terceiros_descarte_em: null, analise_automatica_em: null, expurgada_em: isoDias(-150), expurgo_efetivo_em: isoDias(-115) }) }),
   ]
 }
 
@@ -129,7 +166,7 @@ export function podeVer(i: InvDuble, u: UsuarioDuble): boolean {
   if (u.papeis.includes('auditor_interno')) return true
   if (i.solicitante_usuario === u.usuario || i.investigador_usuario === u.usuario) return true
   if (u.papeis.includes('aprovador') && (i.aprovador_usuario === u.usuario ||
-    ['aguardando_aprovacao', 'preservacao_urgente'].includes(i.status))) return true
+    ['aguardando_aprovacao', 'preservacao_urgente', 'retencao_legal'].includes(i.status) || i.guarda_base?.pedido)) return true
   return false
 }
 

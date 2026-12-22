@@ -458,3 +458,6 @@ pre.valor-revelado { display: block; padding: 8px; white-space: pre-wrap; }
 .mono-dd dd { word-break: break-all; }
 .celula-verificacao { min-width: 18rem; max-width: 32rem; }
 .envio-arquivo { display: grid; gap: 0.75rem; max-width: 40rem; }
+
+/* hash longo (SHA-256) quebra em qualquer ponto: não alarga a tabela a 320 px */
+.quebra { overflow-wrap: anywhere; word-break: break-all; }

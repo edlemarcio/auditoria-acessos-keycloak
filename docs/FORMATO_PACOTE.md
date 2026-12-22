@@ -63,7 +63,8 @@ atores: {solicitante, exportado_por}                    sub OIDC, nunca texto li
 instancias: [{id (UUID), nome, url, versao_declarada, sondas}]
 eventos: {total, sha256 (de eventos.jsonl, mesmo no mascarado), excluidos, pseudonimizados, detalhados}
 requisicoes: {total, raiz (§6), sha256 (do requisicoes.jsonl original), sha256_redigido}
-custodia: {raiz_merkle (§4.3), fatias_seladas, fatias_excluidas, eventos_selados, eventos_sem_selo, versoes_divergentes}
+custodia: {raiz_merkle (§4.3), fatias_seladas, fatias_excluidas, eventos_selados, eventos_sem_selo, versoes_divergentes,
+          eventos_descartados (opcional, 0.10.0: terceiros e contas excluídas descartados no fim do prazo de contestação)}
 cobertura: {realms: [cobertos, total], tempo: [dias, dias do período], completa}
 trilha: {entradas, cabeca: {seq, hash}, ancoras: [{dia, tipo, carimbo}]}
 documento_origem: {sha256, tamanho} | null

@@ -9,7 +9,7 @@ describe('lista de investigações', () => {
   it('pagina, mostra ações só de `acoes` e busca por nº', async () => {
     const u = userEvent.setup()
     renderizar(<Investigacoes />, { rota: '/investigacoes' })
-    expect(await screen.findByText('37 investigações')).toBeInTheDocument()
+    expect(await screen.findByText('38 investigações')).toBeInTheDocument()
     expect(screen.getByText('Página 1 de 2')).toBeInTheDocument()
     expect(screen.getByRole('group', { name: 'Ações da investigação 41' })).toHaveTextContent(/Editar.*Enviar pedido.*Descartar/)
     expect(screen.queryByRole('group', { name: 'Ações da investigação 33' })).toBeNull()

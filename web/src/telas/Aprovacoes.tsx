@@ -18,6 +18,8 @@ export const TIPO_PEDIDO: Record<string, { rotulo: string; icone: string }> = {
   revelacao_terceiro: { rotulo: 'Revelação de dado de terceiro', icone: 'fa-user-friends' },
   revelacao_total: { rotulo: 'Revelação total', icone: 'fa-eye' },
   lista_oficio: { rotulo: 'Lista para ofício', icone: 'fa-file-alt' },
+  expurgo: { rotulo: 'Expurgo programado', icone: 'fa-trash-alt' },
+  expurgo_antecipado: { rotulo: 'Expurgo antecipado', icone: 'fa-trash-alt' },
 }
 
 /** Fila do W1 (/api/aprovacoes) com prazo e escalonamento vindos do /api/inicio (o contrato não os põe na fila). */

@@ -245,6 +245,8 @@ def comparar(ator: Ator, inv_id: int, recalcular: bool = False) -> dict:
         ant = i["execucao_anterior"]
         if not ant:
             raise Negado("inexistente", "Esta investigação não é reexecução de outra", 404)
+        if cx.execute("SELECT 1 FROM investigacao WHERE id=%s AND status='expurgada'", (ant,)).fetchone():
+            raise Negado("expurgada", f"A execução anterior (nº {ant}) foi expurgada: não há mais o que comparar", 409)
         if "investigador" not in funcoes(cx, inv_id, ator.sub) or "investigador" not in funcoes(cx, ant, ator.sub):
             raise sem_acesso()
         if i["status"] not in FINAIS:

@@ -45,7 +45,28 @@ export interface Detalhe extends Investigacao {
   /** W5: reexecução vinculada (§6.7) */
   execucao_anterior?: number | null
   reexecucoes?: number[]
+  /** Guarda e expurgo (§5.7): só datas e estados */
+  guarda?: Guarda | null
+  /** Investigação expurgada: o que resta de cada pacote entregue */
+  expurgo?: { pacotes: PacotePreservado[] } | null
 }
+
+export type AcaoGuarda = 'informar_gatilho' | 'concluir_analise' | 'ativar_retencao' | 'levantar_retencao' | 'pedir_expurgo_antecipado'
+export interface Guarda {
+  gatilho: 'arquivamento' | 'transito_em_julgado' | null; gatilho_em: string | null
+  temporalidade: { meses: number; tipo_processo: string }
+  expurgo_em: string | null; aviso_em: string | null
+  retencao_legal: boolean; retencao_desde: string | null
+  analise_concluida_em: string | null; analise_automatica_em: string | null
+  terceiros_descartados_em: string | null; terceiros_descarte_em: string | null
+  expurgada_em: string | null; expurgo_efetivo_em: string | null
+  pedido: { id: number; tipo: string; desde: string } | null
+  acoes: AcaoGuarda[]
+}
+export interface PacotePreservado { pacote: number; nome: string | null; sem_mascara: boolean; sha256: string | null
+  manifesto_sha256: string; criado_em: string
+  prova: { assinatura?: string | null; chave?: { key_id?: string; algoritmo?: string; impressao_digital?: string } | null
+    raizes?: { custodia?: string | null; requisicoes?: string | null } | null; carimbo?: { manifesto?: string | null } | null } }
 
 export interface Pagina<T> { itens: T[]; total: number; pagina: number; por_pagina: number }
 

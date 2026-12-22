@@ -6,8 +6,8 @@
  */
 import { http, HttpResponse, delay } from 'msw'
 import type { Acompanhamento, Detalhe, Estimativa, Notificacao, Pacote } from '../api/tipos'
-import { acoesPara, notificacoesSemente, pacotesSemente, PERFIS, podeVer, semente, USUARIOS, type InvDuble,
-  type UsuarioDuble } from './dados'
+import { acoesPara, guardaBase, guardaPara, notificacoesSemente, pacotesSemente, PERFIS, podeVer, semente, USUARIOS,
+  type InvDuble, type UsuarioDuble } from './dados'
 
 interface Estado { invs: InvDuble[]; notif: Notificacao[]; pacotes: Record<number, Pacote[]>; seq: number;
   substitutos: Record<string, string | null>; recert: { id: number; criada_em: string; prazo: string; concluida_em: string | null;
@@ -70,7 +70,12 @@ function visaoDetalhe(i: InvDuble, u: UsuarioDuble): Detalhe {
     instancias: i.instancias, varredura: i.varredura, base_dias: i.base_dias,
     justificativa: parte ? i.justificativa : undefined, origem: parte ? i.origem : undefined,
     linha_do_tempo: i.linha_do_tempo.map((p) => ({ ...p, motivo: parte ? p.motivo : undefined })),
-    expiracao: i.expiracao, estimativa: i.estimativa, documento: i.documento, preservacao: i.preservacao } as Detalhe
+    expiracao: i.expiracao, estimativa: i.estimativa, documento: i.documento, preservacao: i.preservacao,
+    guarda: guardaPara(i, u),
+    expurgo: i.status === 'expurgada' ? { pacotes: [{ pacote: 2, nome: `investigacao_${i.id}_v1.zip`, sem_mascara: false,
+      sha256: '5d41402a'.repeat(8), manifesto_sha256: '7c9e1a44'.repeat(8), criado_em: i.criado_em ?? '',
+      prova: { assinatura: 'MEUCIQ…', chave: { key_id: 'kc-auditor-assinatura-v1', algoritmo: 'Ed25519' },
+        raizes: { custodia: '3a7bd3e2'.repeat(8) } } }] } : null } as Detalhe
   return d
 }
 
@@ -355,16 +360,32 @@ export const handlers = [
     return HttpResponse.json({ link: `/api/download/dubl${p.pacote}x`, expira_em: new Date(Date.now() + 600_000).toISOString() })
   })),
 
+  ...guardaRotas(),
+
   http.get('/api/aprovacoes', com(({ u }) => HttpResponse.json([
     ...estado.invs.filter((i) => acoesPara(i, u).includes('aprovar')).map((i) => ({ pedido: 100 + i.id,
       tipo: i.status === 'preservacao_urgente' || i.preservacao_pedida ? 'preservacao_urgente' : 'investigacao', investigacao: i.id,
       criado_em: i.criado_em })),
     { pedido: 77, tipo: 'pacote_sem_mascara', investigacao: 33, criado_em: new Date(Date.now() - 3_600_000).toISOString(),
       parametros: { destino: 'Processo 0001234-12.2026 · sigilo nível 2 · Promotoria Eleitoral', arquivos: 4, eventos: 11946 } },
+    ...estado.invs.filter((i) => i.guarda_base?.pedido && i.investigador_usuario !== u.usuario && i.solicitante_usuario !== u.usuario)
+      .map((i) => ({ pedido: i.guarda_base!.pedido!.id, tipo: i.guarda_base!.pedido!.tipo, investigacao: i.id, criado_em: i.guarda_base!.pedido!.desde })),
   ]), { papeis: ['aprovador'] })),
-  http.post('/api/aprovacoes/:pedido/decidir', com(async ({ request }) => {
+  http.post('/api/aprovacoes/:pedido/decidir', com<{ pedido: string }>(async ({ u, request, params }) => {
     const c = (await request.json()) as { motivo?: string; aprovar?: boolean }
     if (!motivoOk(c.motivo)) return faltaMotivo()
+    const ex = estado.invs.find((i) => i.guarda_base?.pedido?.id === Number(params.pedido))
+    if (ex) {
+      if (ex.investigador_usuario === u.usuario || ex.solicitante_usuario === u.usuario)
+        return erro(403, 'segregacao', 'Quatro olhos: quem pediu, investiga ou solicitou não decide o expurgo')
+      ex.guarda_base = { ...ex.guarda_base!, pedido: null }
+      if (c.aprovar) {
+        marcar(ex, 'expurgada', u, c.motivo)
+        ex.alvo_mascarado = null; ex.processo = null; ex.justificativa = null
+        ex.guarda_base = { ...ex.guarda_base, expurgada_em: ex.atualizado_em ?? null, expurgo_efetivo_em: new Date(Date.now() + 35 * 86_400_000).toISOString() }
+      }
+      return HttpResponse.json({ pedido: Number(params.pedido), status: c.aprovar ? 'aprovado' : 'recusado' })
+    }
     return HttpResponse.json({ pedido: 77, status: c.aprovar ? 'aprovado' : 'recusado' })
   }, { stepUp: true, papeis: ['aprovador'] })),
 
@@ -455,3 +476,56 @@ export const handlers = [
   }, { papeis: ['auditor_interno'] })),
   http.get('/api/trilha/verificar', com(() => HttpResponse.json({ cadeias: 4, integras: 4, problemas: {} }), { papeis: ['auditor_interno'] })),
 ]
+
+
+/** Guarda e expurgo (§5.7): mesmas regras de expurgo.py. */
+function guardaRotas() {
+  const rota = (caminho: string, f: (i: InvDuble, u: UsuarioDuble, c: Record<string, unknown>) => Response, stepUp = false) =>
+    http.post(`/api/investigacoes/:id/guarda/${caminho}`, com<{ id: string }>(async ({ u, request, params }) => {
+      const i = achar(params.id, u)
+      if (i instanceof Response) return i
+      if (i.status === 'expurgada') return erro(409, 'expurgada', 'Investigação expurgada')
+      const g = guardaPara(i, u)
+      if (!g) return erro(409, 'estado', 'Guarda e expurgo valem depois que a coleta termina')
+      i.guarda_base = i.guarda_base ?? guardaBase()
+      const c = (await request.json().catch(() => ({}))) as Record<string, unknown>
+      return f(i, u, c)
+    }, { stepUp }))
+  const longo = (m: unknown) => typeof m === 'string' && m.trim().length >= 10
+  return [
+    rota('gatilho', (i, u, c) => {
+      if (!guardaPara(i, u)!.acoes.includes('informar_gatilho')) return semAcesso()
+      if (!['arquivamento', 'transito_em_julgado'].includes(String(c.gatilho))) return erro(422, 'validacao', 'gatilho: arquivamento ou transito_em_julgado')
+      const d = String(c.data ?? '')
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(d) || d > new Date().toISOString().slice(0, 10)) return erro(422, 'validacao', 'A data do gatilho não pode estar no futuro')
+      const exp = new Date(`${d}T12:00:00Z`)
+      exp.setUTCMonth(exp.getUTCMonth() + i.guarda_base!.temporalidade.meses)
+      i.guarda_base = { ...i.guarda_base!, gatilho: c.gatilho as 'arquivamento', gatilho_em: d, expurgo_em: exp.toISOString().slice(0, 10) }
+      return HttpResponse.json({ investigacao: i.id, gatilho: c.gatilho, gatilho_em: d, expurgo_em: i.guarda_base.expurgo_em })
+    }),
+    rota('analise-concluida', (i, u) => {
+      if (!guardaPara(i, u)!.acoes.includes('concluir_analise')) return erro(409, 'estado', 'A análise já está concluída')
+      const agora = new Date()
+      i.guarda_base = { ...i.guarda_base!, analise_concluida_em: agora.toISOString(),
+        terceiros_descarte_em: new Date(agora.getTime() + 90 * 86_400_000).toISOString() }
+      return HttpResponse.json({ investigacao: i.id, analise_concluida: true })
+    }),
+    rota('retencao', (i, u, c) => {
+      if (!longo(c.motivo)) return erro(422, 'motivo', 'Motivo obrigatório (mínimo de 10 caracteres)')
+      const g = guardaPara(i, u)!
+      if (c.ativar ? !g.acoes.includes('ativar_retencao') : !g.acoes.includes('levantar_retencao'))
+        return erro(403, 'segregacao', 'Quatro olhos: quem investiga ou solicitou não levanta a retenção legal')
+      i.guarda_base = { ...i.guarda_base!, retencao_legal: Boolean(c.ativar), retencao_desde: c.ativar ? new Date().toISOString() : null,
+        aviso_em: c.ativar ? i.guarda_base!.aviso_em : null }
+      marcar(i, c.ativar ? 'retencao_legal' : 'concluida', u, String(c.motivo))
+      return HttpResponse.json({ investigacao: i.id, retencao_legal: Boolean(c.ativar) })
+    }, true),
+    rota('expurgo-antecipado', (i, u, c) => {
+      if (!longo(c.motivo)) return erro(422, 'motivo', 'Motivo obrigatório (mínimo de 10 caracteres)')
+      if (!guardaPara(i, u)!.acoes.includes('pedir_expurgo_antecipado')) return erro(409, 'estado', 'Expurgo antecipado indisponível')
+      const id = ++estado.seq
+      i.guarda_base = { ...i.guarda_base!, pedido: { id, tipo: 'expurgo_antecipado', desde: new Date().toISOString() } }
+      return HttpResponse.json({ pedido: id, status: 'aguardando' }, { status: 202 })
+    }, true),
+  ]
+}

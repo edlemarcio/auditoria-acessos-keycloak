@@ -50,6 +50,14 @@ export const TELAS: Tela[] = [
     await expect(p.getByRole('dialog')).toBeVisible()
   } },
   { nome: 'decisao-pacote', perfil: 'aprovador', rota: '/aprovacoes/77?inv=33&tipo=pacote_sem_mascara' },
+  { nome: 'guarda-investigador', perfil: 'investigador', rota: '/investigacoes/33' },
+  { nome: 'guarda-gatilho-dialogo', perfil: 'investigador', rota: '/investigacoes/33', preparar: async (p) => {
+    await p.getByRole('button', { name: /Informar arquivamento/ }).click()
+    await expect(p.getByRole('dialog')).toBeVisible()
+  } },
+  { nome: 'guarda-retencao', perfil: 'aprovador', rota: '/investigacoes/28' },
+  { nome: 'expurgada', perfil: 'investigador', rota: '/investigacoes/3' },
+  { nome: 'decisao-expurgo', perfil: 'aprovador', rota: '/aprovacoes/78?inv=32&tipo=expurgo' },
   { nome: 'administracao', perfil: 'admin_tecnico', rota: '/administracao' },
   { nome: 'perfis', perfil: 'gestor_acesso', rota: '/perfis' },
   { nome: 'trilha-global', perfil: 'auditor_interno', rota: '/trilha' },

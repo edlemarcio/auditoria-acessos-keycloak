@@ -3,6 +3,10 @@
 Recalcula a folha de cada evento a partir do evento decifrado e do seu sal, e a raiz de cada fatia a partir das
 folhas, e compara com os selos gravados na coleta. Qualquer diferença bloqueia a exportação. A raiz da investigação
 é a raiz Merkle das raízes de fatia (último selo de cada tarefa), na ordem (conta, início da fatia).
+
+Depois do descarte dos dados de terceiros (§5.7), os eventos das contas não incluídas não têm mais conteúdo: a folha
+gravada não pode ser recalculada, mas continua entrando na raiz da fatia, conferida com o selo. Conteúdo ausente em
+conta incluída, ou antes do descarte, continua sendo violação.
 """
 from __future__ import annotations
 
@@ -21,12 +25,18 @@ def conferir(cx, cf: sigilo.Cofre, inv_id: int) -> dict:
                        "JOIN conta c ON c.id=s.conta_id WHERE s.investigacao_id=%s "
                        "ORDER BY s.tarefa_id, s.versao DESC", (inv_id,)).fetchall()
     selos.sort(key=lambda s: (s["conta_id"], s["inicio_ms"], s["tarefa_id"]))
-    problemas, fatias, selados = [], [], 0
+    g = cx.execute("SELECT terceiros_descartados_em FROM guarda WHERE investigacao_id=%s", (inv_id,)).fetchone()
+    pode_faltar = bool(g and g["terceiros_descartados_em"])
+    problemas, fatias, selados, descartados = [], [], 0, 0
     for s in selos:
         folhas = []
         for e in cx.execute("SELECT id, instancia_id, realm, cifrado, folha FROM evento WHERE investigacao_id=%s "
                             "AND conta_id=%s AND time_ms>=%s AND time_ms<%s",
                             (inv_id, s["conta_id"], s["inicio_ms"], s["fim_ms"])):
+            if e["cifrado"] is None and pode_faltar and not s["incluida"]:
+                descartados += 1
+                folhas.append(e["folha"])
+                continue
             try:
                 d = sigilo.abrir_evento(cf, e)
             except InvalidTag:
@@ -50,7 +60,8 @@ def conferir(cx, cf: sigilo.Cofre, inv_id: int) -> dict:
     div = {r["tipo"]: r["n"] for r in cx.execute(
         "SELECT tipo, count(*) n FROM evento_divergente WHERE investigacao_id=%s GROUP BY 1", (inv_id,))}
     return {"fatias": fatias, "raiz": merkle.raiz([f["raiz"] for f in fatias]), "problemas": problemas,
-            "eventos_selados": selados, "eventos_sem_selo": max(0, total - selados), "divergencias": div}
+            "eventos_selados": selados, "eventos_sem_selo": max(0, total - selados), "divergencias": div,
+            "eventos_descartados": descartados}
 
 
 def exigir(cx, cf: sigilo.Cofre, inv_id: int, operador: str) -> dict:
