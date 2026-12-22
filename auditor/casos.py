@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import secrets
 from datetime import date, datetime, timedelta, timezone
@@ -941,7 +942,24 @@ def pedir_pacote(ator: Ator, inv_id: int, sem_mascara: bool = False, destino: st
                              "pacote_sem_mascara", f"Pedido nº {p} de pacote sem máscara (investigação nº {inv_id})",
                              inv_id)
             return {"pedido": p, "status": "aguardando"}
+        cota(cx, "pacotes", "SELECT count(*) n FROM pacote WHERE pedido_por=%s AND criado_em > now() - interval "
+             "'1 hour'", ator.sub)
+        if cx.execute("SELECT 1 FROM pacote WHERE investigacao_id=%s AND status='gerando' AND NOT sem_mascara",
+                      (inv_id,)).fetchone():
+            raise Negado("em_andamento", "Já há um pacote mascarado sendo gerado para esta investigação", 409)
         return _gerar(cx, ator.sub, inv_id, False, None)
+
+
+# limites por usuário (§9): contados no banco, valem para todas as instâncias da API
+COTAS_HORA = {"pacotes": int(os.environ.get("AUDITOR_LIMITE_PACOTES_HORA", "10")),
+              "verificacoes": int(os.environ.get("AUDITOR_LIMITE_VERIFICACOES_HORA", "10"))}
+
+
+def cota(cx, nome: str, sql: str, sub: str):
+    if cx.execute(sql, (sub,)).fetchone()["n"] >= COTAS_HORA[nome]:
+        rotulo = {"pacotes": "pacotes", "verificacoes": "verificações de pacote"}[nome]
+        raise Negado("limite_requisicoes", f"Limite de {COTAS_HORA[nome]} {rotulo} por hora atingido. Tente mais tarde.",
+                     429, retry_after=600)
 
 
 def _gerar(cx, sub: str, inv_id: int, sem_mascara: bool, pedido_id) -> dict:
@@ -1090,6 +1108,11 @@ async def receber_verificacao(ator: Ator, nome: str | None, corpo) -> dict:
     ator.exigir_perfil()
     PASTA_VERIFICACOES.mkdir(parents=True, exist_ok=True)
     with conectar() as cx:
+        cota(cx, "verificacoes", "SELECT count(*) n FROM verificacao WHERE sub=%s AND criado_em > now() - interval "
+             "'1 hour'", ator.sub)
+        if cx.execute("SELECT count(*) n FROM verificacao WHERE sub=%s AND status IN ('recebendo','pendente',"
+                      "'verificando')", (ator.sub,)).fetchone()["n"] >= 2:
+            raise Negado("limite_requisicoes", "No máximo 2 verificações em andamento por usuário", 429, retry_after=60)
         vid = cx.execute("INSERT INTO verificacao (sub, nome, status) VALUES (%s,%s,'recebendo') RETURNING id",
                          (ator.sub, (Path(nome or "pacote.zip").name or "pacote.zip")[:120])).fetchone()["id"]
     arq = PASTA_VERIFICACOES / f"{vid}.zip"

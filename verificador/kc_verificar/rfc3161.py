@@ -160,7 +160,7 @@ def verificar(dados_tsr: bytes, hash_esperado: bytes, raizes: list[x509.Certific
         if ess["cert_hash"].native != HASHES.get(halg, HASHES["sha256"])[0](act_der).digest():
             r.problemas.append("signingCertificateV2 não corresponde ao certificado da ACT")
     elif scv1 is not None:
-        if scv1["certs"][0]["cert_hash"].native != hashlib.sha1(act_der).digest():  # noqa: S324 — exigido pela RFC 2634
+        if scv1["certs"][0]["cert_hash"].native != hashlib.sha1(act_der, usedforsecurity=False).digest():  # nosec B324 — ESSCertID v1 (RFC 2634) é SHA-1
             r.problemas.append("signingCertificate não corresponde ao certificado da ACT")
     else:
         r.problemas.append("carimbo sem o atributo signingCertificate (RFC 5816)")

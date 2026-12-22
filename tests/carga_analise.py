@@ -67,7 +67,7 @@ def criar(n: int) -> int:
 def apagar(inv_id: int):
     with base.banco(base.DSN_DONO) as cx:
         for t in ("agregado_hora", "agregado_ip", "destaque", "analise", "conta_decisao", "evento", "designacao", "job",
-                  "trilha_auditoria"):
+                  "pacote", "trilha_auditoria"):
             if t == "trilha_auditoria":
                 continue   # só inserção; o teste não grava trilha nesta investigação
             cx.execute(f"DELETE FROM {t} WHERE investigacao_id=%s", (inv_id,))

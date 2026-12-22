@@ -3,7 +3,7 @@ import { defineConfig, devices } from '@playwright/test'
 /** Testes de tela contra o `vite dev` com os dublês do contrato (VITE_DUBLES=1). */
 export default defineConfig({
   testDir: 'e2e',
-  testIgnore: ['real.spec.ts', 'build.spec.ts'],
+  testIgnore: ['real.spec.ts', 'build.spec.ts', 'aceite_*.spec.ts'],   // aceite: playwright.aceite.config.ts (:8000)
   fullyParallel: true,
   workers: 4,
   retries: 0,

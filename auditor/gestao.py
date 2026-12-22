@@ -313,6 +313,7 @@ def vencer_prazos(cx, agora: datetime | None = None) -> dict:
 def faxina(cx, agora: datetime | None = None) -> dict:
     """Laço de limpeza do worker (a cada minuto): prazos, escalonamento, recertificações vencidas e vigia de papéis."""
     out = vencer_prazos(cx, agora)
+    out["uploads_orfaos"] = faxina_verificacoes(cx)
     from . import kc_gestao
     if kc_gestao.configurado():
         try:
@@ -322,6 +323,26 @@ def faxina(cx, agora: datetime | None = None) -> dict:
             from .redigir import erro
             out["erro_vigia"] = erro(f"{type(e).__name__}: {e}")
     return out
+
+
+def faxina_verificacoes(cx, idade_s: int = 600) -> int:
+    """Apaga uploads de verificação sem pedido ativo (upload interrompido, worker que caiu): o arquivo enviado não
+    fica em disco além do necessário (§6.5). Pedidos parados há mais de 1 h viram 'falhou'."""
+    import time
+    from .casos import PASTA_VERIFICACOES
+    cx.execute("UPDATE verificacao SET status='falhou', erro='verificação interrompida', arquivo=NULL, "
+               "concluido_em=now() WHERE status IN ('recebendo','pendente','verificando') AND criado_em < now() - "
+               "interval '1 hour'")
+    if not PASTA_VERIFICACOES.exists():
+        return 0
+    ativos = {str(r["id"]) for r in cx.execute("SELECT id FROM verificacao WHERE status IN ('recebendo','pendente',"
+                                                 "'verificando')")}
+    n = 0
+    for f in PASTA_VERIFICACOES.iterdir():
+        if f.is_file() and f.stem not in ativos and time.time() - f.stat().st_mtime > idade_s:
+            f.unlink(missing_ok=True)
+            n += 1
+    return n
 
 
 def bater_ponto(cx, papel: str):

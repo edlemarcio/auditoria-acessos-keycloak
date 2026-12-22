@@ -79,7 +79,7 @@ function DecisaoInvestigacao({ d, recarregar }: { d: Detalhe; recarregar: () => 
       <Escopo d={d} />
       <section className="br-card" aria-labelledby="t-exp">
         <div className="card-header"><h2 id="t-exp">Expiração por realm</h2></div>
-        <div className="card-content br-table">
+        <div className="card-content br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Tabela de expiração por realm">
           {d.expiracao.length === 0 ? <p>Sem dados de expiração (sondas ainda não rodaram).</p> : <table>
             <thead><tr><th scope="col">Instância/realm</th><th scope="col">Eventos desde</th><th scope="col">Situação</th></tr></thead>
             <tbody>{d.expiracao.map((e) => <tr key={`${e.instancia}/${e.realm}`}><td>{e.instancia}/{e.realm}</td>
@@ -199,7 +199,7 @@ function DecisaoRevelacao({ pedido }: { pedido: number }) {
       <section className="br-card" aria-labelledby="t-hist">
         <div className="card-header"><h2 id="t-hist">Revelações já feitas por este investigador nesta investigação</h2></div>
         <div className="card-content">
-          {!p.historico.length ? <p>Nenhuma.</p> : <div className="br-table"><table>
+          {!p.historico.length ? <p>Nenhuma.</p> : <div className="br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Tabela de revelações já feitas"><table>
             <thead><tr><th scope="col">Classe</th><th scope="col" className="num">Quantidade</th><th scope="col" className="num">De terceiro</th>
               <th scope="col">Motivos das sessões</th></tr></thead>
             <tbody>{p.historico.map((h) => <tr key={h.classe}><td>{NOME_CLASSE[h.classe] ?? h.classe}</td><td className="num">{numero(h.n)}</td>

@@ -27,7 +27,7 @@ TOKEN = re.compile(r"[\w.@+-]+")
 IPV4 = re.compile(r"(?<![\w.])(?:25[0-5]|2[0-4]\d|1?\d?\d)(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}(?![\w.])")
 IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]{1,4}:){2,7}[0-9a-fA-F]{1,4}(?![\w:])|(?<![\w:])::1(?![\w:])")
 # IPs técnicos que não são dado pessoal (endereço do próprio auditor nas URLs de serviço)
-IPS_TECNICOS = {"127.0.0.1", "0.0.0.0"}
+IPS_TECNICOS = {"127.0.0.1", "0.0.0.0", "::1"}   # loopback (e "::1" casa por acaso em bytes cifrados)
 
 
 def agulhas() -> dict[str, str]:
@@ -57,7 +57,8 @@ def achados(texto: str, ag: dict[str, str]) -> Counter:
     for m in IPV6.findall(texto):
         try:   # o padrão também casa horários (08:21:33); só conta endereço IPv6 válido
             ipaddress.IPv6Address(m)
-            c["ipv6"] += 1
+            if m not in IPS_TECNICOS:
+                c["ipv6"] += 1
         except ValueError:
             pass
     return c

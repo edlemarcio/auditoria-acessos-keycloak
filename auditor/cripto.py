@@ -236,7 +236,8 @@ def assinar(dados: bytes) -> bytes:
 
 def verificar(dados: bytes, assinatura: bytes, chave_publica_pem: bytes) -> bool:
     pub = serialization.load_pem_public_key(chave_publica_pem)
-    assert isinstance(pub, Ed25519PublicKey)
+    if not isinstance(pub, Ed25519PublicKey):
+        return False
     try:
         pub.verify(assinatura, dados)
         return True

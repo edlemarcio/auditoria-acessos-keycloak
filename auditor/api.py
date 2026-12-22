@@ -22,6 +22,8 @@ import hashlib
 import json
 import os
 import secrets
+import threading
+import time
 from pathlib import Path
 
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
@@ -48,18 +50,28 @@ def _cfg() -> dict:
             "base": os.environ.get("AUDITOR_API_URL", "http://localhost:8000").rstrip("/")}
 
 
-app = FastAPI(title="kc-auditor", version=__version__, docs_url="/api/docs", openapi_url="/api/openapi.json",
-              redoc_url=None, swagger_ui_oauth2_redirect_url=None)
+PRODUCAO = os.environ.get("AUDITOR_AMBIENTE") == "producao"
+# documentação interativa da API só fora da produção (em produção, o contrato fica em docs/ no repositório)
+app = FastAPI(title="kc-auditor", version=__version__, docs_url=None if PRODUCAO else "/api/docs",
+              openapi_url=None if PRODUCAO else "/api/openapi.json", redoc_url=None,
+              swagger_ui_oauth2_redirect_url=None)
+CSP = ("default-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+SEGURANCA = {"X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY", "Referrer-Policy": "no-referrer",
+             "Content-Security-Policy": CSP, "Cross-Origin-Opener-Policy": "same-origin",
+             "Cross-Origin-Resource-Policy": "same-origin",
+             "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=(), interest-cohort=()"}
+if os.environ.get("AUDITOR_COOKIE_SEGURO", "1") != "0":   # servido em HTTPS (atrás do proxy institucional)
+    SEGURANCA["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
 
 
 @app.middleware("http")
 async def cabecalhos(request: Request, chamar):
-    r = await chamar(request)
+    if b"%00" in request.scope.get("query_string", b"") or "\x00" in request.url.path:
+        r = JSONResponse({"erro": "validacao", "mensagem": "Requisição inválida"}, status_code=400)
+    else:
+        r = await chamar(request)
     longo = request.url.path.startswith("/assets/") and r.status_code == 200   # arquivos com hash no nome (Vite)
-    r.headers.update({"Cache-Control": "public, max-age=31536000, immutable" if longo else "no-store",
-                      "X-Content-Type-Options": "nosniff", "X-Frame-Options": "DENY",
-                      "Referrer-Policy": "no-referrer",
-                      "Content-Security-Policy": "default-src 'self'; frame-ancestors 'none'; object-src 'none'"})
+    r.headers.update({"Cache-Control": "public, max-age=31536000, immutable" if longo else "no-store", **SEGURANCA})
     return r
 
 
@@ -68,7 +80,8 @@ async def negado(_req, e: Negado):
     corpo = {"erro": e.codigo, "mensagem": str(e)}
     if e.codigo == "step_up":
         corpo["login"] = "/auth/entrar?step_up=1"
-    return JSONResponse(corpo, status_code=e.status)
+    return JSONResponse(corpo, status_code=e.status,
+                        headers={"Retry-After": str(e.retry_after)} if getattr(e, "retry_after", None) else None)
 
 
 @app.exception_handler(RequestValidationError)
@@ -170,7 +183,30 @@ def _ator(request: Request) -> Ator:
             raise Negado("csrf", f"Cabeçalho {CSRF[0]} ausente", 403)
     from .acesso import conferir_papeis
     conferir_papeis(a.papeis)
+    limitar(a.sub)
     return a
+
+
+# limite geral de requisições por usuário (§9), por processo da API; o proxy/WAF limita por origem
+LIMITE_REQ_MIN = int(os.environ.get("AUDITOR_LIMITE_REQ_MIN", "600"))
+_janelas: dict[str, list] = {}
+_trava = threading.Lock()
+
+
+def limitar(sub: str):
+    agora = time.monotonic()
+    with _trava:
+        j = _janelas.setdefault(sub, [agora, 0])
+        if agora - j[0] >= 60:
+            j[0], j[1] = agora, 0
+        j[1] += 1
+        excedeu, falta = j[1] > LIMITE_REQ_MIN, int(60 - (agora - j[0])) + 1
+    if excedeu:
+        if j[1] == LIMITE_REQ_MIN + 1:
+            from . import siem
+            siem.enviar("limite_requisicoes", "alerta", usuario=sub, limite=LIMITE_REQ_MIN)
+        raise Negado("limite_requisicoes", "Muitas requisições em pouco tempo. Aguarde um minuto.", 429,
+                     retry_after=falta)
 
 
 # ------------------------------------------------------------------ login (BFF)
@@ -179,10 +215,23 @@ def rota_saude():
     return {"ok": True, "versao": __version__}
 
 
+def volta_segura(volta: str) -> str:
+    """Só caminho relativo deste sistema: começa com uma barra, sem //, sem \\, sem controles (redirecionamento
+    aberto: navegadores tratam /\\host e /<tab>/host como //host)."""
+    import re
+    if (not volta.startswith("/") or volta.startswith("//") or re.search(r"[\\\x00-\x1f\x7f]", volta)
+            or re.match(r"/+[^/]*:", volta) or len(volta) > 512):
+        return "/"
+    from urllib.parse import unquote
+    d = unquote(volta)
+    if d.startswith("//") or re.search(r"[\\\x00-\x1f\x7f]", d):
+        return "/"
+    return volta
+
+
 @app.get("/auth/entrar")
 def entrar(volta: str = "/", step_up: int = 0):
-    if not volta.startswith("/") or volta.startswith("//"):
-        volta = "/"
+    volta = volta_segura(volta)
     estado, nonce = secrets.token_urlsafe(24), secrets.token_urlsafe(24)
     verificador, desafio = oidc.pkce()
     with conectar() as cx:
@@ -243,7 +292,11 @@ def sair(request: Request, a: Ator = Depends(ator)):
 @app.post("/auth/logout-canal", include_in_schema=False)
 async def logout_canal(request: Request):
     """Logout pelo canal de retorno do OIDC: o Keycloak avisa o fim da sessão e o BFF encerra as suas."""
-    tok = (await request.form()).get("logout_token", "")
+    from urllib.parse import parse_qs
+    corpo = await request.body()   # application/x-www-form-urlencoded (sem depender do python-multipart)
+    if len(corpo) > 16384:
+        return Response(status_code=413)
+    tok = (parse_qs(corpo.decode("latin-1")).get("logout_token") or [""])[0]
     try:
         c = oidc.validar(str(tok), audiencia=BFF_ID, exigir_mfa=False)
     except oidc.TokenInvalido:
@@ -453,9 +506,31 @@ def r_acompanhamento(inv: int, a: Ator = Depends(ator)):
 def _q(request: Request) -> dict:
     """Filtros da análise: técnicos (instancia, realm, cliente, categorias, tecnicos, tipo, resultado, de, ate,
     destaque) e por rótulo de pseudônimo (conta, ip, sessao). Valores reais não são aceitos aqui."""
-    return {k: v for k, v in request.query_params.items()
-            if k in ("instancia", "realm", "cliente", "categorias", "tecnicos", "tipo", "resultado", "de", "ate",
-                     "destaque", "conta", "ip", "sessao", "apos", "limite")}
+    import re
+    from .analise import _ms
+    q = {k: v for k, v in request.query_params.items()
+         if k in ("instancia", "realm", "cliente", "categorias", "tecnicos", "tipo", "resultado", "de", "ate",
+                  "destaque", "conta", "ip", "sessao", "apos", "limite")}
+    for k, v in q.items():   # sem eco do valor (pode ser um dado colado por engano)
+        if len(v) > 512 or re.search(r"[\x00-\x1f\x7f]", v):
+            raise Negado("validacao", f"Filtro inválido: {k}", 422)
+        if k in ("de", "ate"):
+            try:
+                _ms(v)
+            except (ValueError, OverflowError, OSError):
+                raise Negado("validacao", f"Filtro inválido: {k} (data e hora ISO 8601)", 422) from None
+        if k == "limite" and not v.isdigit():
+            raise Negado("validacao", "Filtro inválido: limite", 422)
+        if k == "apos":   # cursor opaco da página seguinte: [time_ms, instancia, realm, id]
+            try:
+                c = json.loads(base64.urlsafe_b64decode(v + "=" * (-len(v) % 4)))
+                ok = (isinstance(c, list) and len(c) == 4 and all(isinstance(x, int) for x in c[:2])
+                      and all(isinstance(x, str) for x in c[2:]))
+            except (ValueError, TypeError):
+                ok = False
+            if not ok:
+                raise Negado("validacao", "Filtro inválido: apos (cursor da página seguinte)", 422)
+    return q
 
 
 @app.get("/api/investigacoes/{inv}/dashboard")
@@ -879,4 +954,4 @@ def servir(porta: int = 8000):
     from . import db
     if os.environ.get("AUDITOR_DSN_API"):
         db.DSN = os.environ["AUDITOR_DSN_API"]
-    uvicorn.run(app, host="127.0.0.1", port=porta, log_level="warning")
+    uvicorn.run(app, host="127.0.0.1", port=porta, log_level="warning", server_header=False)

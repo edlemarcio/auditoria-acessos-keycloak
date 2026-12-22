@@ -4,10 +4,21 @@ Localiza uma pessoa por **CPF** ou **Título de Eleitor** em todos os realms vis
 cadastradas, coleta os eventos de acesso pela Admin REST API em etapas retomáveis e entrega relatório
 consolidado por janela de tempo: planilha XLSX, CSV, dashboard HTML e manifesto assinado.
 
-Implementa as fases F1 e F2 da proposta e a F3 (interface web) até a etapa W5: pedidos e aprovações, análise,
+Implementa as fases F1 e F2 da proposta e a F3 (interface web) até a etapa W6: pedidos e aprovações, análise,
 revelação controlada e pacotes de evidência v2 em streaming. Os pacotes são assinados por um serviço isolado
 (`assinador`), têm carimbo do tempo RFC 3161 e são conferidos por um verificador offline e independente
 ([`verificador/`](verificador/README.md)), com especificação pública em [docs/FORMATO_PACOTE.md](docs/FORMATO_PACOTE.md).
+
+A etapa W6 (homologação) acrescenta:
+
+* backup e restauração testados;
+* rotação de chaves pelo Operador do Vault;
+* pentest interno automatizado;
+* WCAG 2.2 AA conferido por script;
+* carga concorrente.
+
+Veja [docs/HOMOLOGACAO_W6.md](docs/HOMOLOGACAO_W6.md) e
+[docs/OPERACAO_CHAVES_E_BACKUP.md](docs/OPERACAO_CHAVES_E_BACKUP.md).
 
 ## Estrutura
 

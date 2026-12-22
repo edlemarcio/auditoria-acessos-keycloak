@@ -374,7 +374,9 @@ export function NovaSolicitacao() {
             <Icone nome="fa-arrow-left" /> Voltar</button>}
           <button type="button" className="br-button tertiary" onClick={() => enviar(true)} disabled={enviando}>
             <Icone nome="fa-save" /> Salvar rascunho</button>
-          <button type="submit" className="br-button primary" disabled={enviando}>
+          {/* o botão não tira o foco do campo no mousedown: mascarar o CPF ao sair do campo mudaria o layout no meio do
+              clique e o primeiro toque se perderia em tela estreita; a validação e a máscara acontecem no envio */}
+          <button type="submit" className="br-button primary" disabled={enviando} onMouseDown={(e) => e.preventDefault()}>
             {passo < 4 ? <>Próximo <Icone nome="fa-arrow-right" /></> : enviando ? 'Enviando…'
               : <><Icone nome="fa-paper-plane" /> {statusRascunho === 'devolvida' ? 'Reenviar pedido' : 'Enviar pedido'}</>}
           </button>
@@ -394,7 +396,7 @@ function Expiracao({ est, riscoExpiracao, preservacao, setPreservacao, fuso }: {
     <section className="expiracao" aria-labelledby="t-expiracao">
       <h3 id="t-expiracao">Até quando os eventos existem na origem</h3>
       {est.erro ? <ErroTela erro={est.erro} /> : !est.v ? <Esqueleto linhas={3} rotulo="Calculando a expiração por realm" /> : <>
-        <div className="br-table">
+        <div className="br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Tabela de expiração por realm">
           <table>
             <caption className="sr-only">Eventos mais antigos disponíveis por realm</caption>
             <thead><tr><th scope="col">Instância</th><th scope="col">Realm</th><th scope="col">Eventos desde</th><th scope="col">Situação</th></tr></thead>

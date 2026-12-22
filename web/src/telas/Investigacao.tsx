@@ -160,7 +160,7 @@ function Resumo({ d, recarregar }: { d: Detalhe; recarregar: () => void }) {
     {d.expiracao.length > 0 && (
       <section className="br-card" aria-labelledby="t-exp">
         <div className="card-header"><h2 id="t-exp">Expiração dos eventos na origem</h2></div>
-        <div className="card-content br-table">
+        <div className="card-content br-table tabela-rolavel" tabIndex={0} role="region" aria-label="Tabela de expiração por realm">
           <table>
             <thead><tr><th scope="col">Instância</th><th scope="col">Realm</th><th scope="col">Eventos desde</th><th scope="col">Situação</th></tr></thead>
             <tbody>{d.expiracao.map((e) => <tr key={`${e.instancia}/${e.realm}`}><td>{e.instancia}</td><td>{e.realm}</td>

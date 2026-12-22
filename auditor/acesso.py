@@ -12,9 +12,9 @@ STEP_UP_S = 300
 
 
 class Negado(PermissionError):
-    def __init__(self, codigo: str, texto: str, status: int = 403):
+    def __init__(self, codigo: str, texto: str, status: int = 403, retry_after: int | None = None):
         super().__init__(texto)
-        self.codigo, self.status = codigo, status
+        self.codigo, self.status, self.retry_after = codigo, status, retry_after
 
 
 class StepUpExigido(Negado):

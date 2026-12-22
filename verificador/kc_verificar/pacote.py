@@ -27,6 +27,7 @@ AQUI = Path(__file__).parent
 LIMITE_ZIP = 2 * 1024 ** 3            # 2 GB descompactados
 LIMITE_TAXA = 200                     # descompactado ÷ compactado, por arquivo (zip bomb)
 LIMITE_ARQUIVOS = 10_000
+LIMITE_XML_XLSX = 512 * 1024 ** 2      # uma parte XML de planilha
 FIXOS = {"manifesto.json", "manifesto.sig", "manifesto.tsr"}
 
 
@@ -57,9 +58,13 @@ class Relatorio:
 
 # ------------------------------------------------------------------ confiança
 def chaves_publicadas(extra: Path | None = None) -> list[dict]:
+    """Chaves embutidas no verificador mais as de `--chaves` (lista publicada mais nova): numa mesma key_id, vale a
+    entrada da lista extra (traz `aposentada_em` e `revogada_em` posteriores à versão do verificador)."""
     lista = json.loads((AQUI / "chaves" / "chaves.json").read_text())["chaves"]
     if extra:
-        lista += json.loads(extra.read_text())["chaves"]
+        novas = json.loads(extra.read_text())["chaves"]
+        ids = {(k["key_id"], k["impressao_digital"]) for k in novas}
+        lista = [k for k in lista if (k["key_id"], k["impressao_digital"]) not in ids] + novas
     return lista
 
 
@@ -190,6 +195,8 @@ def _assinatura(z, m, corpo, r: Relatorio, extra):
         r.aviso(f"a chave {ch['key_id']} foi revogada em {ch['revogada_em']}: vale só se o carimbo do tempo for "
                 "anterior")
         r.resumo["chave_revogada_em"] = ch["revogada_em"]
+    if ch.get("aposentada_em"):
+        r.resumo["chave_aposentada_em"] = ch["aposentada_em"]
     r.ok(f"assinatura do manifesto confere (chave {ch['key_id']}, publicada em {ch.get('publicada_em')})")
 
 
@@ -222,6 +229,10 @@ def _carimbo(z, m, corpo, r: Relatorio, homologacao, raizes_extra):
     rev = r.resumo.get("chave_revogada_em")
     if rev and v.gen_time.date().isoformat() >= rev:
         r.falha(f"assinatura feita com a chave já revogada (carimbo de {v.gen_time.date()}, revogação {rev})")
+    apos = r.resumo.get("chave_aposentada_em")
+    if apos and v.gen_time >= datetime.fromisoformat(apos):
+        r.falha(f"assinatura com versão de chave já substituída (carimbo de {v.gen_time:%d/%m/%Y %H:%M:%S} UTC, "
+                f"versão aposentada em {apos}): versões antigas servem só para verificar pacotes anteriores")
     r.ok(f"carimbo do tempo RFC 3161 confere ({v.gen_time:%d/%m/%Y %H:%M:%S} UTC; revogação conferida até "
          f"{v.revogacao_ate:%d/%m/%Y %H:%M} pelas LCRs do pacote)" if v.revogacao_ate else
          f"carimbo do tempo RFC 3161 confere ({v.gen_time:%d/%m/%Y %H:%M:%S} UTC; revogação não conferida)")
@@ -503,18 +514,31 @@ def ler_aba_xlsx(z_pacote, nome_xlsx: str, aba: str) -> list[list[str]]:
     """Valores de uma aba de um .xlsx com a biblioteca padrão (xml + zip), sem openpyxl."""
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main",
           "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships"}
+    def xml(x, parte):
+        """Parte XML do XLSX com limite de tamanho e sem DTD (OOXML não usa DTD; recusa bomba de entidades e XXE)."""
+        i = x.getinfo(parte)
+        if i.file_size > LIMITE_XML_XLSX or (i.compress_size and i.file_size / i.compress_size > LIMITE_TAXA
+                                             and i.file_size > 1024 ** 2):
+            raise ValueError(f"{nome_xlsx}: {parte} acima do limite ou com compressão suspeita")
+        dados = x.read(parte)
+        if b"<!DOCTYPE" in dados[:4096].upper() or b"<!ENTITY" in dados.upper():
+            raise ValueError(f"{nome_xlsx}: {parte} com DTD/entidades (não permitido em OOXML)")
+        return ET.fromstring(dados)
+
     with zipfile.ZipFile(io.BytesIO(z_pacote.read(nome_xlsx))) as x:
-        wb = ET.fromstring(x.read("xl/workbook.xml"))
+        if len(x.infolist()) > LIMITE_ARQUIVOS or sum(i.file_size for i in x.infolist()) > LIMITE_ZIP:
+            raise ValueError(f"{nome_xlsx}: planilha acima dos limites")
+        wb = xml(x, "xl/workbook.xml")
         rid = next(s.get(f"{{{ns['r']}}}id") for s in wb.find("m:sheets", ns) if s.get("name") == aba)
-        rels = ET.fromstring(x.read("xl/_rels/workbook.xml.rels"))
+        rels = xml(x, "xl/_rels/workbook.xml.rels")
         alvo = next(e.get("Target") for e in rels if e.get("Id") == rid).lstrip("/")
         alvo = alvo if alvo.startswith("xl/") else "xl/" + alvo
         comp = []
         if "xl/sharedStrings.xml" in x.namelist():
-            for si in ET.fromstring(x.read("xl/sharedStrings.xml")).findall("m:si", ns):
+            for si in xml(x, "xl/sharedStrings.xml").findall("m:si", ns):
                 comp.append("".join(t.text or "" for t in si.iter(f"{{{ns['m']}}}t")))
         linhas = []
-        for row in ET.fromstring(x.read(alvo)).iter(f"{{{ns['m']}}}row"):
+        for row in xml(x, alvo).iter(f"{{{ns['m']}}}row"):
             l = []
             for c in row.findall("m:c", ns):
                 t, v = c.get("t"), c.find("m:v", ns)
